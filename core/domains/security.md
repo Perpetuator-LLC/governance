@@ -853,6 +853,46 @@ files the ticket or PR that explains it. **But a
 routine actor making a NON-routine change (a backup timer committing code, a formatter touching a
 hook) is a trigger again.**
 
+## A new key-exchange or public-key-encryption surface ships hybrid post-quantum from day one
+
+**A classical key exchange or public-key encryption recorded today can be broken later, once it's
+already been captured.** Anything that negotiates a key (TLS, SSH, VPN, service-to-service) or
+encrypts to a public key (a backup, an export) uses a **hybrid** scheme from day one: classical +
+a post-quantum key-encapsulation mechanism, never PQ-only and never classical-only — PQ-only trades
+a known-good classical scheme for a newer one with less scrutiny, and classical-only is exactly the
+gap this rule exists to close. Symmetric encryption at 256 bits is unaffected; it's the key
+exchange and the public-key step that a recording captures for later decryption, not the bulk
+cipher. Prove the choice, don't assume it: a probe that offers *only* the hybrid group to each
+declared endpoint and fails on a classical result is the check, run in CI or at deploy time, not a
+one-time manual confirmation.
+
+**Scope:** key exchange and public-key encryption of data at rest. It does not require replacing a
+working classical **signature** (a certificate, a token, a host key) — signatures bind an identity
+to data already in hand, not a secret an adversary could be recording to break later, and replacing
+them is not required until the platforms they depend on ship post-quantum signatures by default. It
+also does not bind a hardware key that cannot do post-quantum, or a peer you do not control (a
+third-party mail server, an upstream federation partner): record those as known exceptions with a
+revisit date, rather than silently non-compliant.
+
+**No classical fallback on a surface you control.** The probe above proves the endpoint *can*
+negotiate hybrid; it says nothing about whether the surface still *accepts* a classical-only
+handshake for an old client. On a surface you control, classical-only negotiation is refused
+outright, never offered as a compatibility fallback — the one way out is a named, dated exception
+the surface's owner records alongside it, the same shape as the uncontrolled-peer exception above.
+An undated "temporary" compatibility mode is the gap this rule exists to close, just moved one level
+down, where the probe no longer sees it.
+
+**An existing classical surface is not silently compliant.** This rule binds a *new* surface on its
+own; shipping hybrid there only, forever, leaves every already-live classical surface unexamined and
+reading as fine. Give each one a migration ticket with a revisit date, and bring it under the rule
+the next time it is materially changed — the surface nobody ever touches again is the one this would
+otherwise leave exposed longest, which is exactly why its ticket carries its own date rather than
+waiting on a change that may never come.
+
+**Where it is wrong:** a short-lived, non-sensitive, same-host channel with no network hop needs no
+key exchange at all, hybrid or otherwise — the rule binds a surface that negotiates a key over a
+path an adversary could record, not every use of cryptography.
+
 ## Security review: identify → ticket → hand off
 
 **A security reviewer's deliverable is a triaged, verified finding that has REACHED THE WORK
