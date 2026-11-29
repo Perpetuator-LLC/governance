@@ -181,6 +181,48 @@ rc=$(run "$h" "grep foo $f")
   && ok "an ordinary command ('grep foo <file>') is not mistaken for a wrapper: no candidate" \
   || bad "an ordinary leading word was mistaken for a wrapper"
 
+# --- D1 (coa c200404, PR 461's LOOP CAP direction): command position follows shell GRAMMAR, not a
+#     growing word list -- the word after a shell RESERVED WORD (if/then/elif/else/do/while/until/!/{)
+#     is in command position too, the same as after a wrapper. A detector-superset check against
+#     MAIN's hook (which has no position restriction at all, so it captures unconditionally): this
+#     head must record at least what main does, for every shape here except the already-fixed B1
+#     argument shapes, where narrowing IS the point.
+MAIN_HOOK="$TMP/main-hook.sh"
+if git -C "$ROOT" show origin/main:hooks/script-audit.sh > "$MAIN_HOOK" 2>/dev/null && [ -s "$MAIN_HOOK" ]; then
+  chmod +x "$MAIN_HOOK"
+  run_on() {  # run_on <hook> <home> <command-string> -> rc
+    local hook="$1" home="$2" cmd="$3"
+    bash_json "$cmd" | HOME="$home" env -u CLAUDE_TOOL_INPUT bash "$hook" >"$TMP/out" 2>"$TMP/err"
+    echo $?
+  }
+  sup_against_main=(
+    "if true; then bash __T__; fi"
+    "for x in a; do bash __T__; done"
+    "while false; do __T__; done"
+    "! bash __T__"
+    "{ bash __T__; }"
+    "true && bash __T__"
+    "x=\$(bash __T__)"
+  )
+  for tmpl in "${sup_against_main[@]}"; do
+    n=$((n+1))
+    hmain="$TMP/home-supmain-$n"; hhead="$TMP/home-suphead-$n"; mkdir -p "$hmain" "$hhead"
+    f="$TMP/supmain-$n.sh"; printf 'marker-supmain-%s\n' "$n" > "$f"
+    cmd="${tmpl/__T__/$f}"
+    run_on "$MAIN_HOOK" "$hmain" "$cmd" >/dev/null
+    run_on "$HOOK" "$hhead" "$cmd" >/dev/null
+    main_hit=0; logged "$hmain" "marker-supmain-$n" && main_hit=1
+    head_hit=0; logged "$hhead" "marker-supmain-$n" && head_hit=1
+    if [ "$main_hit" = 1 ] && [ "$head_hit" = 0 ]; then
+      bad "detector-superset: '$cmd' -- main recorded it, this head did not (head is NOT a superset of main)"
+    else
+      ok "detector-superset: '$cmd' -- head records at least what main does"
+    fi
+  done
+else
+  bad "detector-superset against main: NOT CHECKED (could not read origin/main:hooks/script-audit.sh)"
+fi
+
 # --- B1 (coa c200197, PR 461 r3): an interpreter word only ARMS in COMMAND POSITION, never as a
 #     plain ARGUMENT. Before this fix the interpreter regex matched the token ANYWHERE in the
 #     command, so an ordinary command whose argument merely CONTAINED an interpreter word copied
@@ -236,19 +278,22 @@ else
   # include a secret-named DIRECTORY with an innocent basename (secrets/deploy.sh), not just a
   # secret-named file -- a basename-only check passes every earlier representative here while still
   # missing exactly this case.
+  # coa c200404 D2: the representative set must include a directory component (secrets/, credentials/
+  # -- already above) AND a PREFIXED form (ci-vault.yml, my_id_rsa.sh) -- a name that merely CONTAINS
+  # the shape, not just a bare match of it.
   sup_reps=( "prod.env" "app.env" "x.env.prod" "x.env.production" "x.env.staging" "x.env.local" \
              ".git-credentials" "app-secrets.json" "x.pem" "x.key" "x.p12" "x.pfx" "x.jks" \
-             "id_rsa" "id_ed25519" "a/.ssh/b" "a/.aws/b" "a/.gcloud/b" \
+             "id_rsa" "id_ed25519" "a/.ssh/b" "a/.aws/b" "a/.gcloud/b" "my_id_rsa.sh" \
              "secrets/deploy.sh" "ops/secrets/rotate.sh" "credentials/run.py" "id_rsa_backup/run.sh" \
              ".github/secrets/deploy.yml" "vault.yml" "vault.yaml" ".vault-pass" \
-             "myvault.yml" "prod-vault.yaml" "x.vault-pass" )
-  sup_ci=(    0 0 0 0 0 0   1 1 1 1 1 1 1 1 1 1 1 1   1 1 1 1   0 0 0 0   0 0 0 )
+             "myvault.yml" "prod-vault.yaml" "x.vault-pass" "ci-vault.yml" )
+  sup_ci=(    0 0 0 0 0 0   1 1 1 1 1 1 1 1 1 1 1 1 1   1 1 1 1   0 0 0 0   0 0 0 0 )
   sup_pat=(   "$env_pat" "$env_pat" "$env_pat" "$env_pat" "$env_pat" "$env_pat" \
               "$cred_pat" "$cred_pat" "$cred_pat" "$cred_pat" "$cred_pat" "$cred_pat" "$cred_pat" \
-              "$cred_pat" "$cred_pat" "$cred_pat" "$cred_pat" "$cred_pat" \
+              "$cred_pat" "$cred_pat" "$cred_pat" "$cred_pat" "$cred_pat" "$cred_pat" \
               "$cred_pat" "$cred_pat" "$cred_pat" "$cred_pat" \
               "$ci_pat" "$ci_pat" "$ci_pat" "$ci_pat" \
-              "$ci_pat" "$ci_pat" "$ci_pat" )
+              "$ci_pat" "$ci_pat" "$ci_pat" "$ci_pat" )
   for i in "${!sup_reps[@]}"; do
     n=$((n+1))
     rp="${sup_reps[$i]}"; pat="${sup_pat[$i]}"

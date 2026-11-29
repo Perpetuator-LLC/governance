@@ -136,6 +136,17 @@ for tok in $(printf '%s\n' "$cmd" | tr ';|&()\n<>' ';;;;;;  ' | sed 's/;/ ; /g')
   if [[ $cmdpos -eq 1 ]]; then
     [[ "$tok" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]] && continue   # a leading VAR=val (bare, or after env) keeps command position
 
+    # A shell RESERVED WORD puts the NEXT word in command position too (coa c200404 D1): command
+    # position follows shell GRAMMAR, not a growing list of punctuation. `if true; then bash x.sh; fi`,
+    # `for f in a; do bash x.sh; done`, `while cond; do x.sh; done`, `! bash x.sh` and `{ bash x.sh; }`
+    # were silently dropped once the B1 fix confined arming to command position, because none of these
+    # words are a separator the earlier `tr`/`sed` pass already splits on. Takes priority over any
+    # in-progress wrapper: a reserved word is always a fresh command boundary.
+    if [[ "$tok" =~ ^(if|then|elif|else|do|while|until)$ || "$tok" == "!" || "$tok" == "{" ]]; then
+      wrap=""; wrap_pos_pending=0; wrap_arg_pending=0
+      continue
+    fi
+
     if [[ $wrap_pos_pending -eq 1 && "$tok" != -* ]]; then
       wrap_pos_pending=0; continue   # timeout's DURATION: positional, not the target
     fi
