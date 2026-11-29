@@ -518,61 +518,74 @@ connection, with no new presence check: one touch then authorizes every later co
 same master, including a second push, or a command from a different agent session on the same
 account. **Multiplexing turns a presence gate into a time window.**
 
-Covers every shape the same intent takes: starting a master (`ControlMaster` set to `yes`, `auto`,
-`ask`, `autoask` or `true`; `ssh -M`, in any getopt-bundled or attached-argument form — `-fNM`, `-MS
-<path>` and `-S<path>` all count, not only a standalone `-M`), keeping one open (`ControlPath` set to
-anything but `none`; `ControlPersist` set to anything but `no`/`false`), and reusing an existing one
-(`ssh -S <path>`, unless paired with `-O exit` **on that same ssh call** — a close on one invocation
-never exempts a different one later in the command, or text inside a quoted remote command). Checked
-wherever ssh is invoked, not only a bare `ssh` call: `-o` flags (`-o "Key value"` and `-o
-Key=value` both), `GIT_SSH_COMMAND`, `git -c core.sshCommand=`, `scp`/`sftp` (the same `-o`/`-F`
-grammar), an `rsync -e`, a `bash`/`sh -c` string, and ssh named through `command`/`env`/`nohup`/
-`time`/`sudo`, a subshell, an absolute path, or a leading `VAR=value` all launch the same binary
-with the same risk — found by what it resolves to, never only by its position in the line.
+**THE PRIMARY CONTROL IS SERVER-SIDE, NOT THIS RULE OR YOUR SSH CONFIG** (cisa's amendment to coa's
+r5 direction, governance PR #438, c201620). OpenSSH gives command-line options **precedence** over
+`~/.ssh/config`, so `ControlMaster no` / `ControlPath none` in that file — or anywhere a command's own
+`-o` sets them — is only a **default** an agent's own later command line can still override; it
+prevents an accident, and proves nothing on its own. The control that holds regardless of what any
+client ever asks for has to sit where an agent cannot override it: **perpetuator/mcp#2812** sets
+`sshd_config` `MaxSessions 1` on every live host the agents' keys can reach (IaC, applied by a human,
+checked read-only with `sshd -T`), so a reused connection master can carry no second session at all —
+paired with per-use presence on the key itself, a touch an agent cannot forge. Everything below this
+line is defence in depth: it narrows the exposure window and catches the ordinary case at the client,
+but it is not, and is not claimed to be, the control that makes a reused master harmless.
 
-ssh itself restarts option parsing **after** the destination word (its own getopt shape): a flag
-placed past the host is still ssh's own option, not part of the remote command, up to the first
-non-option word that follows it. The check reads the command line the same way, so `ssh host -M`
-is caught as opening a master even though `-M` never appears before the destination.
+**The floor hook is an ALLOWLIST that fails closed, not a denylist (coa DIRECTION c201616 / cisa's
+confirming ruling c201620).** Three denylist rounds each closed the forms the last verdict named and
+the next gate found more — bundled short flags, an absolute path, a subshell, a leading `VAR=value`, a
+wrapper word, `$(...)`/backtick substitutions, reserved words (`if`/`then`/`for`/`do`/`!`), `rsync
+-e`/`--rsh`, a flag character ssh's own getopt would still accept. Shell grammar is open-ended; a hook
+that parses for *bad* ssh invocations will always miss one, and an over-broad rule that is obeyed is
+worse than none — it reads as a control. So the hook now recognises exactly **one** allowed shape and
+refuses everything else that so much as mentions the ssh family, with no attempt to locate or classify
+what caused the refusal:
 
-⚠️ **A plain, flagless `ssh`/`git` call is safe only if NOTHING already makes it multiplex — the
-command line is never the only source of truth.** A user-level `Host *` block setting `ControlMaster
-auto` with a multi-hour `ControlPersist` turns *every* plain call into one that opens or rides a
-master, with no flag on the command line at all. The gate evaluates the command's own EFFECTIVE
-config (`ssh -G`, together with any `-o` that command itself supplies) — print-only, no connection —
-not just what the command line happens to spell out, because the command line cannot answer whether
-an inherited config already did the multiplexing for it. Of the three settings that config can carry,
-**`ControlPath` is the one that decides it**: with no socket path, `ControlMaster`/`ControlPersist`
-have nothing to open or keep open either way, so only `ControlPath != none` in the EFFECTIVE config
-is refused on that basis — `-M` and `-O` stay the command line's own, separate mode checks, above.
+> Anything the command mentions — a bare `ssh`/`scp`/`sftp` word anywhere, `rsync` combined with its
+> remote-shell flag (`-e`/`--rsh`), `GIT_SSH*`, or `core.sshCommand` — is **refused** unless the WHOLE
+> command is a plain `&&`/`;`-joined sequence of calls each exactly shaped
+> `ssh [-o key=value]... <host> [<remote command>]`, where every `-o` key is on a short, fixed
+> allowlist (`ControlPath`, `ControlMaster`, `ControlPersist`, `ConnectTimeout`, `BatchMode`,
+> `StrictHostKeyChecking` — each with its own value check, never "any key, any value"), no key
+> repeats, and **`-o ControlPath=none` is mandatory on every call.**
+
+ssh itself restarts option parsing **immediately after the host** (its own getopt re-entry): the first
+token past the host must not itself look like a flag, or the real binary could still read it as ssh's
+own option (`host -M -S /x`) — this grammar defines no allowed shape for that at all. Once a genuine
+non-flag word starts the remote command, ssh never re-reads anything after it as an option again, so
+everything from that word on is free text for the remote shell, never scrutinised.
+
+**Parse doubt means refuse, by construction, with no shape-specific bypass left to find:** a wrapper
+word (`sudo`, `env`, `nohup`, `timeout`, …), an absolute or relative path, a subshell, a leading
+`VAR=value`, a reserved word, a `$(...)`/backtick substitution, a `bash -c`/`sh -c` string, any
+separator other than a plain `&&`/`;` (a pipe, `||`, `&`, a subshell), scp/sftp/`rsync -e`/`--rsh` of
+**any** shape at all, or `GIT_SSH*`/`core.sshCommand` of any shape — none of these ever gets an allowed
+shape, because the hook does not try to parse them, locate ssh through them, or classify what they
+are. It only recognises the one exact grammar above. The hook never evaluates the command it checks —
+no subprocess, no `ssh -G` — the check is pure text.
+
+**A deliberate trade, not a defect:** a command that merely mentions the word "ssh" with no actual
+invocation (`echo "use ssh -M"`, `git log --grep ssh`, `env | grep ssh`) is now also refused. coa
+withdrew an earlier round's own `echo` ALLOW control on exactly this basis: *"a false deny on an echo
+is acceptable, a bypass is not."* No exception is carved out for an innocuous mention.
 
 **Scope — the neighbouring cases, so the rule is not applied past where it holds:**
-- **Turning multiplexing OFF** (`ControlMaster=no`, `ControlPath=none`, `ControlPersist=no`/`false`)
-  and **closing** a master (`ssh -O exit`, on that same call) are the safe direction and stay
-  allowed — the rule binds opening and keeping open, never tearing down.
-- **A person's own interactive master is theirs.** An agent reusing it (`-S <path>`) is covered by
-  the same rule as opening one: the agent was never the one who touched the key for it.
-- **The read is gated, not only the write.** An `ls-remote` that opens a master and a push that rides
-  it later in the same session is exactly the case this rule exists for — gating only the push would
-  let the master open on the harmless-looking call.
-- **A command-supplied `-F <file>` is refused outright, never evaluated.** `ssh -G` makes no
-  connection, but it DOES evaluate a config file's `Match exec` blocks, which RUNS those commands —
-  so passing a command's own `-F` to it would execute arbitrary commands from an unapproved call
-  before that call is ever approved. The user's OWN `~/.ssh/config` is not this gap: it runs at hook
-  time on any real ssh call regardless, and is a file the user wrote, not one the command supplied.
-- **Not closed by this, and not this gate's to close:** a `GIT_SSH=<wrapper>` (an external, unreadable
-  script), a **`core.sshCommand` already committed to the repo's config** (the write that set it is a
-  separate command, evaluated on its own terms; a later bare `git push` never re-spells it on the
-  command line this check reads), and a Write/Edit to the user's own ssh config file — **changing
-  that file is the human's decision, not an agent floor's.** A bare `git push`/`pull`/`fetch`/`clone`
-  with no ssh override at all is also not evaluated: resolving its real target needs the repo's own
-  remote configuration, which this check does not read. Only an explicit ssh invocation — bare `ssh`,
-  or one embedded in `GIT_SSH_COMMAND`/`-c core.sshCommand=`/`rsync -e`/a `bash`/`sh -c` string — is
-  evaluated.
+- **Turning multiplexing OFF and closing a master are still the safe direction** — `-o
+  ControlMaster=no`/`false`, `-o ControlPersist=no`/`false`, and `-o ControlPath=none` (mandatory
+  on every allowed call) are exactly what the grammar permits; there is no allowed spelling of "on"
+  anywhere in it.
+- **scp/sftp/`rsync -e`/`--rsh` have no allowed shape at all**, even an otherwise-safe one — every
+  such call needs a human, under this ruling, until a grammar is defined for them too.
+- **`GIT_SSH=<wrapper>`** (an external, unreadable script) and a **Write/Edit to the user's own ssh
+  config file** are not closed by this, and not this gate's to close — changing that file is the
+  human's decision, not an agent floor's.
+- **A bare `git push`/`pull`/`fetch`/`clone` with no ssh override at all is not evaluated**: resolving
+  its real target needs the repo's own remote configuration, which this check does not read.
+- **A `core.sshCommand` already committed to the repo's config** is not re-evaluated by a later bare
+  `git push`: the write that set it is a separate command, evaluated on its own terms when it ran.
 
 **Enforced by the floor, not prose:** `hooks/bash-safety-gate.sh` refuses the command before it runs,
-on the input channel the harness actually uses, with the refusal reaching the model; every shape
-above is proven refused and the safe direction is proven allowed, each backed by a mutant.
+on the input channel the harness actually uses, with the refusal reaching the model; the one allowed
+shape is proven allowed and every shape above is proven refused, each backed by a mutant.
 
 ## Found a hardcoded secret — rotation order matters
 
