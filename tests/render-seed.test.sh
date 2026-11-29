@@ -376,6 +376,21 @@ rc="$(gov render --target seed --out "$TMP/seed-drive" --core "$CORE2" --adapter
 check "KAT: a Windows drive-letter --engagement name ('C:') is refused (exit 2), not resolved against the drive's own cwd" \
   "[ '$rc' = '2' ] && grep -qi \"allowed shape\" '$TMP/stderr'"
 
+# c123270 also named these three shapes explicitly: a non-drive-letter colon shape, embedded
+# whitespace, and a trailing dot — none in the allowed charset, so the same allowlist refuses them too.
+rc="$(gov render --target seed --out "$TMP/seed-colon" --core "$CORE2" --adapter "$ADAPTER2" \
+  --engagement 'x:y' --audience 'org:acme-corp' )"
+check "KAT: an --engagement name with an embedded colon ('x:y') is refused (exit 2)" \
+  "[ '$rc' = '2' ] && grep -qi \"allowed shape\" '$TMP/stderr'"
+rc="$(gov render --target seed --out "$TMP/seed-space" --core "$CORE2" --adapter "$ADAPTER2" \
+  --engagement 'foo bar' --audience 'org:acme-corp' )"
+check "KAT: an --engagement name with embedded whitespace ('foo bar') is refused (exit 2)" \
+  "[ '$rc' = '2' ] && grep -qi \"allowed shape\" '$TMP/stderr'"
+rc="$(gov render --target seed --out "$TMP/seed-trailing-dot" --core "$CORE2" --adapter "$ADAPTER2" \
+  --engagement 'foo.' --audience 'org:acme-corp' )"
+check "KAT: an --engagement name with a trailing dot ('foo.') is refused (exit 2)" \
+  "[ '$rc' = '2' ] && grep -qi \"allowed shape\" '$TMP/stderr'"
+
 # control: the allowlist's own "#" exception doesn't itself refuse a ticket-ref-shaped name — the r4
 # KAT above (engagement 'proj#99') already proves this precisely: its exit 2 comes from bundle.json's
 # own redaction-check scan ("redaction-check found" in stderr), never from "not on the allowed shape".
