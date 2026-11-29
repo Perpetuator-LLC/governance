@@ -247,6 +247,11 @@ check "r4 setup: no engagements/proj#99 directory exists in the fixture" "[ ! -d
 rc="$(gov render --target seed --out "$SEED2" --core "$CORE2" --adapter "$ADAPTER2" --engagement 'proj#99' --audience public)"
 check "r4 KAT: an engagement name shaped like a ticket-ref, with no matching directory, is still caught (exit 2)" \
   "[ '$rc' = '2' ] && grep -qi 'redaction-check found' '$TMP/stderr'"
+# control (coa SEND-BACK on PR #331, c123270): the allowlist's own "#" exception means THIS refusal
+# comes from bundle.json's own redaction-check scan, never from the --engagement allowlist itself —
+# "proj#99" is exactly the shape the allowlist was widened to keep.
+check "...and the refusal is NOT the allowlist's own message — '#' is an allowed character" \
+  "! grep -qi 'allowed shape' '$TMP/stderr'"
 
 # --- CTA ruling c104786, governance#283: AUDIENCE gates who a bundle is for. public keeps the
 # unconditional gate; org:<id> allows instance names (the audience IS the organisation) but still
@@ -334,30 +339,47 @@ H_REAL="$(bundle_dirs "$SEED_REAL")"
 check "KAT: core_tag in a real git checkout is never \"unknown\" (kills: core_tag hardcoded to \"unknown\")" \
   "python3 -c \"import json; t=json.load(open('$SEED_REAL/$H_REAL/bundle.json'))['core_tag']; assert t and t != 'unknown', t\""
 
-# item 2: --engagement joins a directory path with no charset check — `../../outside` escaped the
-# adapter tree and a canary from outside it landed in governance.md.
+# item 2: --engagement joins a directory path. A DENYLIST of "/", "\\" and ".." missed a Windows
+# drive-letter prefix ("C:") — ntpath.join(adapter, "engagements", "C:") silently DROPS the adapter
+# prefix and resolves "C:" against the drive's own current directory instead, the same cross-client
+# leak the denylist existed to close, reached through a shape it never named (coa SEND-BACK on PR
+# #331, c123270). Replaced with an ALLOWLIST (every KAT below now asserts the refusal MESSAGE too, not
+# only rc==2 — a mutant that drops just one of these checks must still fail its own named case).
 OUTSIDE="$TMP/outside-canary.md"
 echo "CANARY-OUTSIDE-f00d" > "$OUTSIDE"
 rc="$(gov render --target seed --out "$TMP/seed-trav" --core "$CORE2" --adapter "$ADAPTER2" \
   --engagement '../../outside-canary' --audience 'org:acme-corp' )"
 check "KAT: an --engagement name carrying a path separator or '..' is refused (exit 2), not joined into a path" \
-  "[ '$rc' = '2' ] && grep -qi \"path separator\" '$TMP/stderr'"
+  "[ '$rc' = '2' ] && grep -qi \"allowed shape\" '$TMP/stderr'"
 
-# A bare "." has no ".." substring, so the regex above misses it — and engagements/. IS the whole
-# engagements/ directory: every client's content would leak in at once, not just one scoped by name.
+# A bare "." has no ".." substring, so the OLD denylist regex missed it — and engagements/. IS the
+# whole engagements/ directory: every client's content would leak in at once, not just one scoped by
+# name. The allowlist refuses it too (a lone "." is not in the allowed charset at all).
 rc="$(gov render --target seed --out "$TMP/seed-dot" --core "$CORE2" --adapter "$ADAPTER2" \
   --engagement '.' --audience 'org:acme-corp' )"
 check "KAT: --engagement '.' is refused (exit 2) — it is the whole engagements/ directory, not a name" \
-  "[ '$rc' = '2' ] && grep -qi \"path separator\" '$TMP/stderr'"
+  "[ '$rc' = '2' ] && grep -qi \"allowed shape\" '$TMP/stderr'"
 rc="$(gov render --target seed --out "$TMP/seed-dotdot" --core "$CORE2" --adapter "$ADAPTER2" \
   --engagement '..' --audience 'org:acme-corp' )"
-check "KAT: --engagement '..' is refused (exit 2)" "[ '$rc' = '2' ]"
+check "KAT: --engagement '..' is refused (exit 2)" "[ '$rc' = '2' ] && grep -qi \"allowed shape\" '$TMP/stderr'"
 rc="$(gov render --target seed --out "$TMP/seed-empty" --core "$CORE2" --adapter "$ADAPTER2" \
   --engagement '' --audience 'org:acme-corp' )"
-check "KAT: an empty --engagement name is refused (exit 2)" "[ '$rc' = '2' ]"
+check "KAT: an empty --engagement name is refused (exit 2)" "[ '$rc' = '2' ] && grep -qi \"allowed shape\" '$TMP/stderr'"
 rc="$(gov render --target seed --out "$TMP/seed-bs" --core "$CORE2" --adapter "$ADAPTER2" \
   --engagement '\' --audience 'org:acme-corp' )"
-check "KAT: a bare backslash --engagement name is refused (exit 2)" "[ '$rc' = '2' ]"
+check "KAT: a bare backslash --engagement name is refused (exit 2)" "[ '$rc' = '2' ] && grep -qi \"allowed shape\" '$TMP/stderr'"
+
+# KAT: a Windows drive-letter prefix (coa's own c123270 example) — the exact bypass the denylist
+# missed, now refused by the allowlist (no ":" in the allowed charset at all).
+rc="$(gov render --target seed --out "$TMP/seed-drive" --core "$CORE2" --adapter "$ADAPTER2" \
+  --engagement 'C:' --audience 'org:acme-corp' )"
+check "KAT: a Windows drive-letter --engagement name ('C:') is refused (exit 2), not resolved against the drive's own cwd" \
+  "[ '$rc' = '2' ] && grep -qi \"allowed shape\" '$TMP/stderr'"
+
+# control: the allowlist's own "#" exception doesn't itself refuse a ticket-ref-shaped name — the r4
+# KAT above (engagement 'proj#99') already proves this precisely: its exit 2 comes from bundle.json's
+# own redaction-check scan ("redaction-check found" in stderr), never from "not on the allowed shape".
+# A second, independent control would only duplicate that distinction, not add to it.
 
 # item 3: the audience regex's `$` allows a trailing newline, and `.` in an org id allowed `org:..`.
 rc="$(gov render --target seed --out "$TMP/seed-aud1" --core "$CORE2" --adapter "$ADAPTER2" \
