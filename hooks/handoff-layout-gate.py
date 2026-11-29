@@ -8,7 +8,7 @@ fenced SHELL block (```bash / sh / zsh / shell / console):
   R1  every shell block is preceded (within the 4 non-blank lines above it) by a `► <user>@<host>` line,
       OR a header table (one-row, 3-cell or 2-cell form, below) whose user/host identity is present;
   R2  a block containing `read -s`, `sudo`, `login`, `ssh ` or `--ask-` needs a `🔑 PROMPTS` line in the message,
-      OR the header table's 🔑 cell is non-empty and not the literal "none";
+      OR the header table's 🔑 cell names a prompt (not empty, not "none"/"n/a"/"—" or a like placeholder);
   R3  the message has a `## 👤 You` header and it is the LAST `## ` header;
   R4  every shell block has `📝 LOGGED` or `🚫 NOT LOGGED` within the 4 non-blank lines above it,
       OR the header table's 📝 cell is non-empty (its text may be "no": the cell only has to say whether
@@ -27,7 +27,7 @@ fenced SHELL block (```bash / sh / zsh / shell / console):
       The only expansions accepted are those literal ones; the label stays expansion-free. A timed banner needs
       a timed end (it sets T0) and an untimed banner an untimed end. Both pairs are accepted while hand-off
       examples move to the timed form.
-  R6  a block with a header table above it must not ALSO have a `► <user>@<host>` line there: the line
+  R6  a block with a header table above it must not ALSO have a `► <user>@<host>` line (or ▶/➤) there: the line
       restates the table, and the human reads the same facts twice.
 
 The one-row header (the current form, 2026-10-27) is a single markdown row of three cells plus its
@@ -64,6 +64,20 @@ import sys
 SHELL_FENCE = re.compile(r"^```(bash|sh|zsh|shell|console)\s*$", re.I)
 FENCE_END = re.compile(r"^```\s*$")
 HOST_LINE = re.compile(r"►\s*\S+@\S+")
+# R6 only: any arrow a writer reaches for when restating the header (U+25BA ►, U+25B6 ▶, U+27A4 ➤).
+# R1 still accepts only ►, so a ▶/➤ line never stands in for the header on its own (governance#457).
+DUP_HOST_LINE = re.compile(r"[►▶➤]\s*\S+@\S+")
+# R2: a 🔑 cell that names no prompt. Placeholders are compared after dropping case, spaces and edge
+# punctuation; a cell with no letter or digit at all (—, -, …) is empty too (governance#457).
+EMPTY_PROMPTS = {"none", "n/a", "na", "nil", "null", "no", "nothing", "no prompts", "not applicable"}
+
+
+def prompts_named(cell):
+    """True when a header table's 🔑 cell names at least one prompt."""
+    if not cell:
+        return False
+    norm = re.sub(r"\s+", " ", cell.strip().lower()).strip(" .,;:!?'\"()[]")
+    return bool(re.search(r"[0-9a-z]", norm)) and norm not in EMPTY_PROMPTS
 PROMPT_WORDS = re.compile(r"read\s+-s|\bsudo\b|\blogin\b|\bssh\s|--ask-")
 TABLE_ROW1 = re.compile(r"^\|\s*🖥️\s*([^|]*?)\s*\|\s*👤\s*([^|]*?)\s*\|\s*📝\s*([^|]*?)\s*\|\s*$")
 TABLE_SEP = re.compile(r"^\|\s*:?-+:?\s*\|\s*:?-+:?\s*\|\s*:?-+:?\s*\|\s*$")
@@ -168,11 +182,11 @@ def violations(text):
         tbl = table_header(above)
         if not any(HOST_LINE.search(l) for l in above) and not (tbl and tbl["host"] and tbl["user"]):
             out.append(f"R1 line {n}: shell block has no `► <user>@<host>` line, and no header table, just above it")
-        if tbl and any(HOST_LINE.search(l) for l in above):
+        if tbl and any(DUP_HOST_LINE.search(l) for l in above):
             out.append(f"R6 line {n}: shell block has both a header table and a `► <user>@<host>` line; drop the ► line, the table already says it")
         if not any(("📝 LOGGED" in l) or ("🚫 NOT LOGGED" in l) for l in above) and not (tbl and tbl["logged"]):
             out.append(f"R4 line {n}: shell block has no `📝 LOGGED →` / `🚫 NOT LOGGED` marker, and no header table 📝 cell, just above it")
-        table_prompts = tbl and tbl["prompts"] and tbl["prompts"].lower() != "none"
+        table_prompts = tbl and prompts_named(tbl["prompts"])
         if PROMPT_WORDS.search(body) and "🔑 PROMPTS" not in text and not table_prompts:
             out.append(f"R2 line {n}: block prompts (read -s / sudo / login / ssh / --ask-) but the message has no `🔑 PROMPTS` line or header-table 🔑 cell")
         out.extend(banner_violations(n, body))
