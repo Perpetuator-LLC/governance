@@ -30,16 +30,31 @@ fail() { printf '  FAIL  %s\n' "$1"; fails=$((fails + 1)); }
 . "$ROOT/tests/lib/shim-path.sh"
 
 # A fake `ssh` that understands only `-G [-F file]... [-o k=v]... target`. File/`-o` overrides are
-# applied in the SAME precedence real ssh uses (command-line wins), over ssh's own real defaults.
+# applied in the SAME precedence real ssh uses (command-line wins), over ssh's own real defaults --
+# with one addition for this suite: $FAKESSH_INHERITED ("key=value,key=value") stands in for a
+# machine's own global/user ssh config (a `Host *` block this command line never mentions), read
+# BEFORE -F/-o so the real precedence still holds. $FAKESSH_MARKER: if set and this binary is ever
+# invoked carrying -F, the marker file is touched -- proof, from OUTSIDE the hook's own denial logic,
+# that `ssh -G -F <file>` was actually invoked (governance#433 cisa c200695 C1's regression target).
 FAKESSH="$TMP/fakebin"; mkdir -p "$FAKESSH"
 cat > "$FAKESSH/ssh" <<'FAKE'
 #!/usr/bin/env python3
-import sys
+import os, sys
 args = sys.argv[1:]
 if not args or args[0] != "-G":
     sys.exit(1)
 args = args[1:]
+if "-F" in args:
+    marker = os.environ.get("FAKESSH_MARKER")
+    if marker:
+        open(marker, "w").close()
 cfg = {"controlmaster": "no", "controlpath": "none", "controlpersist": "no"}
+for pair in os.environ.get("FAKESSH_INHERITED", "").split(","):
+    if "=" not in pair:
+        continue
+    k, v = pair.split("=", 1)
+    if k.strip().lower() in cfg:
+        cfg[k.strip().lower()] = v.strip().lower()
 i, fvals, ovals = 0, [], []
 while i < len(args):
     if args[i] == "-F" and i + 1 < len(args):
@@ -82,6 +97,10 @@ run() {  # run <command> [<PATH>] -> exit code; stderr captured in $TMP/err
   local cmd="$1" path="${2:-$PATH}"
   printf '%s' "$(payload "$cmd")" | PATH="$path" bash "$GATE" >/dev/null 2>"$TMP/err"
 }
+run_env() {  # run_env <command> <EXTRA ENV ASSIGNMENTS...> -> exit code; stderr in $TMP/err
+  local cmd="$1"; shift
+  printf '%s' "$(payload "$cmd")" | env "$@" PATH="$PATH" bash "$GATE" >/dev/null 2>"$TMP/err"
+}
 
 check_blocked() {  # check_blocked <command> <label>
   run "$1"; local rc=$?
@@ -91,6 +110,17 @@ check_blocked() {  # check_blocked <command> <label>
 check_allowed() {  # check_allowed <command> <label>
   run "$1"; local rc=$?
   [[ "$rc" == "0" ]] && pass "$2: allowed" || fail "$2: blocked (should be allowed) — $(cat "$TMP/err")"
+}
+check_blocked_env() {  # check_blocked_env <command> <label> <EXTRA ENV...>
+  local cmd="$1" label="$2"; shift 2
+  run_env "$cmd" "$@"; local rc=$?
+  [[ "$rc" == "2" ]] && grep -q '^BLOCKED' "$TMP/err" \
+    && pass "$label: blocked" || fail "$label: NOT blocked (rc=$rc) — $(cat "$TMP/err")"
+}
+check_allowed_env() {  # check_allowed_env <command> <label> <EXTRA ENV...>
+  local cmd="$1" label="$2"; shift 2
+  run_env "$cmd" "$@"; local rc=$?
+  [[ "$rc" == "0" ]] && pass "$label: allowed" || fail "$label: blocked (should be allowed) — $(cat "$TMP/err")"
 }
 
 echo "── ssh-mux-gate: refuse turning multiplexing ON (command-line forms)"
@@ -145,13 +175,47 @@ check_blocked "GIT_SSH_COMMAND='ssh -o ControlMaster=true' git push" \
   "ControlMaster=true via GIT_SSH_COMMAND (no target here at all — isolates the DIRECT -o check from ssh -G, which a target-bearing call would also reach)"
 check_blocked "git -c core.sshCommand='ssh -MS/tmp/sock' push" "cisa c189241: core.sshCommand='ssh -MS/path' (bundled)"
 
-echo "── ssh-mux-gate: an INHERITED config already multiplexing is refused even with NO flag on the"
-echo "   command line at all (cisa c189241 item 1 — ssh -G evaluates command + file + global config)"
-printf 'Host *\n  ControlMaster auto\n' > "$TMP/sshcfg-mux.conf"
-check_blocked "ssh -F $TMP/sshcfg-mux.conf host" \
-  "cisa's own done-when: a -F fixture, Host * + ControlMaster auto, no -M/-o on the command line at all"
-printf 'Host *\n  ControlMaster no\n  ControlPath none\n  ControlPersist no\n' > "$TMP/sshcfg-clean.conf"
-check_allowed "ssh -F $TMP/sshcfg-clean.conf host" "control: a -F file that is itself clean stays allowed"
+echo "── ssh-mux-gate: a command-supplied -F is DENIED outright, never passed to ssh -G (cisa c200695 C1,"
+echo "   High): ssh -G makes no connection, but it DOES run a config file's Match exec blocks -- inside"
+echo "   this hook, before the call being checked is ever approved. Every -F FORM is denied, and the"
+echo "   marker proves ssh -G was never actually invoked WITH -F at all, not just that the call failed."
+MARKER="$TMP/f-exploit-marker"
+rm -f "$MARKER"
+check_blocked_env 'ssh -F /tmp/whatever host' "bare -F <file>" "FAKESSH_MARKER=$MARKER"
+[[ ! -e "$MARKER" ]] && pass "…ssh -G was never invoked with -F (no marker)" || fail "…marker EXISTS: ssh -G -F ran"
+rm -f "$MARKER"
+check_blocked_env 'ssh -F/tmp/whatever host' "attached -F<file>, no space" "FAKESSH_MARKER=$MARKER"
+[[ ! -e "$MARKER" ]] && pass "…ssh -G was never invoked with -F (no marker)" || fail "…marker EXISTS: ssh -G -F ran"
+rm -f "$MARKER"
+check_blocked_env 'ssh -vF /tmp/whatever host' "-F bundled after a boolean flag (-vF <file>)" "FAKESSH_MARKER=$MARKER"
+[[ ! -e "$MARKER" ]] && pass "…ssh -G was never invoked with -F (no marker)" || fail "…marker EXISTS: ssh -G -F ran"
+rm -f "$MARKER"
+check_blocked_env 'GIT_SSH_COMMAND="ssh -F /tmp/whatever" git push' "embedded in GIT_SSH_COMMAND" "FAKESSH_MARKER=$MARKER"
+[[ ! -e "$MARKER" ]] && pass "…ssh -G was never invoked with -F (no marker)" || fail "…marker EXISTS: ssh -G -F ran"
+rm -f "$MARKER"
+check_blocked_env "git -c core.sshCommand='ssh -F /tmp/whatever' push" "embedded in core.sshCommand" "FAKESSH_MARKER=$MARKER"
+[[ ! -e "$MARKER" ]] && pass "…ssh -G was never invoked with -F (no marker)" || fail "…marker EXISTS: ssh -G -F ran"
+rm -f "$MARKER"
+# Control: a -F-free call that DOES reach ssh -G leaves no marker either (the marker only fires on -F,
+# so its absence above is not just "ssh -G was never run at all").
+check_allowed_env 'ssh host ls' "control: a plain call (no -F) reaches ssh -G and leaves no marker" "FAKESSH_MARKER=$MARKER"
+[[ ! -e "$MARKER" ]] && pass "…confirmed: no marker from a -F-free call either" || fail "…marker unexpectedly exists"
+
+echo "── ssh-mux-gate: the EFFECTIVE check refuses on ControlPath alone (coa c200716 C2) -- an inherited"
+echo "   config is simulated here via \$FAKESSH_INHERITED (never -F, which is now always denied above)."
+check_allowed_env 'ssh host' \
+  "(a) inherited ControlMaster=auto + ControlPath=none + ControlPersist=14400: ALLOWED (no socket path, nothing to ride)" \
+  "FAKESSH_INHERITED=controlmaster=auto,controlpath=none,controlpersist=14400"
+check_blocked_env 'ssh host' \
+  "(b) inherited ControlMaster=no + ControlPath=/tmp/%r@%h:%p SET: REFUSED (rides an existing master regardless of ControlMaster)" \
+  "FAKESSH_INHERITED=controlmaster=no,controlpath=/tmp/%r@%h:%p,controlpersist=no"
+check_allowed_env 'ssh -S none host' \
+  "(c) -S none under (a)'s inherited config: ALLOWED" \
+  "FAKESSH_INHERITED=controlmaster=auto,controlpath=none,controlpersist=14400"
+run_env 'ssh host' "FAKESSH_INHERITED=controlmaster=no,controlpath=/tmp/sock,controlpersist=no"
+command grep -q -- '-o ControlPath=none' "$TMP/err" \
+  && pass "…the deny message names the single override that clears it (-o ControlPath=none)" \
+  || fail "…deny message does not name the clearing override: $(cat "$TMP/err")"
 
 echo "── ssh-mux-gate: the safe direction stays allowed"
 check_allowed 'ssh host ls' "a plain ssh invocation, no flags at all, clean effective config"

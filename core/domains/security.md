@@ -532,9 +532,12 @@ launch the same binary with the same risk.
 command line is never the only source of truth.** A user-level `Host *` block setting `ControlMaster
 auto` with a multi-hour `ControlPersist` turns *every* plain call into one that opens or rides a
 master, with no flag on the command line at all. The gate evaluates the command's own EFFECTIVE
-config (`ssh -G`, together with any `-F`/`-o` that command itself supplies) — print-only, no
-connection — not just what the command line happens to spell out, because the command line cannot
-answer whether an inherited config already did the multiplexing for it.
+config (`ssh -G`, together with any `-o` that command itself supplies) — print-only, no connection —
+not just what the command line happens to spell out, because the command line cannot answer whether
+an inherited config already did the multiplexing for it. Of the three settings that config can carry,
+**`ControlPath` is the one that decides it**: with no socket path, `ControlMaster`/`ControlPersist`
+have nothing to open or keep open either way, so only `ControlPath != none` in the EFFECTIVE config
+is refused on that basis — `-M` and `-O` stay the command line's own, separate mode checks, above.
 
 **Scope — the neighbouring cases, so the rule is not applied past where it holds:**
 - **Turning multiplexing OFF** (`ControlMaster=no`, `ControlPath=none`, `ControlPersist=no`/`false`)
@@ -545,9 +548,13 @@ answer whether an inherited config already did the multiplexing for it.
 - **The read is gated, not only the write.** An `ls-remote` that opens a master and a push that rides
   it later in the same session is exactly the case this rule exists for — gating only the push would
   let the master open on the harmless-looking call.
-- **Not closed by this, and not this gate's to close:** `ssh -F <file>` is read and passed through to
-  the effective-config check; a `GIT_SSH=<wrapper>` (an external, unreadable script) is not, and
-  neither is a Write/Edit to the user's own ssh config file — **changing that file is the human's
+- **A command-supplied `-F <file>` is refused outright, never evaluated.** `ssh -G` makes no
+  connection, but it DOES evaluate a config file's `Match exec` blocks, which RUNS those commands —
+  so passing a command's own `-F` to it would execute arbitrary commands from an unapproved call
+  before that call is ever approved. The user's OWN `~/.ssh/config` is not this gap: it runs at hook
+  time on any real ssh call regardless, and is a file the user wrote, not one the command supplied.
+- **Not closed by this, and not this gate's to close:** a `GIT_SSH=<wrapper>` (an external, unreadable
+  script), and a Write/Edit to the user's own ssh config file — **changing that file is the human's
   decision, not an agent floor's.** A bare `git push`/`pull`/`fetch`/`clone` with no ssh override at
   all is also not evaluated: resolving its real target needs the repo's own remote configuration,
   which this check does not read. Only an explicit ssh invocation — bare `ssh`, or one embedded in

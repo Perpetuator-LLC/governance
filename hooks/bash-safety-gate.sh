@@ -120,10 +120,15 @@ fi
 # runs for every PLAIN call too, not only a suspicious-looking one). The command line IS still the only
 # source for -M and -O, which are MODE switches, never configuration values `ssh -G` would report.
 #
+# A command-supplied `-F <file>` is DENIED outright, never passed to `ssh -G` (cisa SEND-BACK c200695,
+# High): `ssh -G` makes no connection, but it DOES evaluate a config file's `Match exec` blocks, which
+# RUNS those commands -- inside this hook, before the call this gate is deciding on has been approved.
+#
 # Not closed by this (recorded, not fixed — a regex/subprocess gate is not a shell, and changing the
 # user's own ssh config is a human decision, not this gate's to make):
-#   - `ssh -F <file>` is read and passed to `ssh -G`; `GIT_SSH=<wrapper>` (an external, unreadable
-#     script) and a Write/Edit to the user's own ssh config file are not.
+#   - `GIT_SSH=<wrapper>` (an external, unreadable script) and a Write/Edit to the user's own ssh
+#     config file. The user's OWN `~/.ssh/config` `Match exec` also runs at hook time on any real ssh
+#     call regardless -- a file the user wrote, not one this command line supplied, and not this gap.
 #   - a bare `git push`/`pull`/`fetch`/`clone` with NO ssh override at all: resolving its real target
 #     needs the repo's OWN remote configuration, which this gate does not read. Only an EXPLICIT ssh
 #     invocation — bare `ssh`, or one embedded in GIT_SSH_COMMAND/core.sshCommand — is evaluated.
@@ -221,6 +226,15 @@ def opt_text_values(args, name):
 def ssh_invocation_mux(argv, label):
     """argv includes the leading 'ssh'. -> a refusal reason, or None if safe."""
     bools, args, target = parse_ssh_opts(argv[1:])
+    # cisa SEND-BACK on PR #438 (c200695, High): `ssh -G` makes no CONNECTION, but it does evaluate
+    # a config file's `Match exec` blocks -- which RUNS those commands, inside this hook, before the
+    # call this gate is deciding on has been approved at all. A command-supplied -F is therefore
+    # never passed to `ssh -G` below; it is refused outright, unevaluated, the instant it appears,
+    # bare, bundled, attached, or embedded in GIT_SSH_COMMAND/core.sshCommand (this function runs on
+    # that argv too). The user's OWN ~/.ssh/config is not this path -- it runs at hook time on any
+    # real ssh call regardless, and is a file the user wrote, not one this command line supplied.
+    if args.get("F"):
+        return f"{label}: -F <config file> cannot be safely evaluated (its Match exec blocks would run inside this hook)"
     if "M" in bools:
         return f"{label}: -M opens a connection master"
     # -O is a control command, not configuration; "exit" (closing) exempts the -S check below for
@@ -241,13 +255,12 @@ def ssh_invocation_mux(argv, label):
     if not target:
         return None  # no destination at all: ssh itself refuses; nothing further here to evaluate
     # `ssh -G` prints the EFFECTIVE config (command-line overrides merged with every config file ssh
-    # would read) and makes NO connection. Command-line -F/-o are passed through so the same overrides
-    # this call would actually use are the ones evaluated — never a DIFFERENT, unrelated config. This
-    # is what catches an INHERITED Host * block this command line never mentions at all (cisa SEND-BACK
-    # on PR #438, c189241 item 1) — the direct -o checks above cover only what THIS line spells out.
+    # would read) and makes NO connection. Command-line -o is passed through so the same overrides
+    # this call would actually use are the ones evaluated — never a DIFFERENT, unrelated config
+    # (-F is never passed through; denied above). This is what catches an INHERITED Host * block this
+    # command line never mentions at all (cisa SEND-BACK on PR #438, c189241 item 1) — the direct -o
+    # checks above cover only what THIS line spells out.
     ssh_g = ["ssh", "-G"]
-    for f in args.get("F", []):
-        ssh_g += ["-F", f]
     for o in args.get("o", []):
         ssh_g += ["-o", o]
     ssh_g.append(target)
@@ -262,12 +275,17 @@ def ssh_invocation_mux(argv, label):
         parts = line.strip().split(None, 1)
         if len(parts) == 2:
             cfg.setdefault(parts[0].lower(), parts[1].strip().lower())
-    if cfg.get("controlmaster", "no") not in ("no", "false"):
-        return f"{label}: the effective ssh config's ControlMaster is {cfg.get('controlmaster')!r}, not off"
+    # coa SEND-BACK on PR #438 (c200716, C2): `ControlPath none` is ssh_config(5)'s OWN "sharing is
+    # off" state, whatever ControlMaster/ControlPersist say beside it -- with no socket path, there is
+    # nothing to open or ride. ANDing all three effective values together (as this used to) refused
+    # every plain `ssh host` on a machine whose inherited config sets ControlPersist to a duration,
+    # since ControlMaster/ControlPersist alone are never "off" there -- including `-S none`, the one
+    # documented escape hatch, which does nothing to the EFFECTIVE config a later plain call still
+    # inherits. ControlMaster/-O stay command-line MODE checks, above; this is the only effective-
+    # config value that decides whether sharing is on.
     if cfg.get("controlpath", "none") != "none":
-        return f"{label}: the effective ssh config's ControlPath is {cfg.get('controlpath')!r}, not none"
-    if cfg.get("controlpersist", "no") not in ("no", "false"):
-        return f"{label}: the effective ssh config's ControlPersist is {cfg.get('controlpersist')!r}, not off"
+        return (f"{label}: the effective ssh config's ControlPath is {cfg.get('controlpath')!r}, not none "
+                f"-- add -o ControlPath=none to this call to disable sharing")
     return None
 
 
