@@ -232,15 +232,23 @@ ci_pat=$(pat_before "$WSG" "deny ci-secret-write")
 if [[ -z "$env_pat" || -z "$cred_pat" || -z "$ci_pat" ]]; then
   bad "could not read write-safety-gate's 3 secret patterns from its live source (fix the extraction, not the claim)"
 else
+  # cisa c200381: write-safety-gate matches these anywhere in the PATH, so a representative must
+  # include a secret-named DIRECTORY with an innocent basename (secrets/deploy.sh), not just a
+  # secret-named file -- a basename-only check passes every earlier representative here while still
+  # missing exactly this case.
   sup_reps=( "prod.env" "app.env" "x.env.prod" "x.env.production" "x.env.staging" "x.env.local" \
              ".git-credentials" "app-secrets.json" "x.pem" "x.key" "x.p12" "x.pfx" "x.jks" \
              "id_rsa" "id_ed25519" "a/.ssh/b" "a/.aws/b" "a/.gcloud/b" \
-             ".github/secrets/deploy.yml" "vault.yml" "vault.yaml" ".vault-pass" )
-  sup_ci=(    0 0 0 0 0 0   1 1 1 1 1 1 1 1 1 1 1 1   0 0 0 0 )
+             "secrets/deploy.sh" "ops/secrets/rotate.sh" "credentials/run.py" "id_rsa_backup/run.sh" \
+             ".github/secrets/deploy.yml" "vault.yml" "vault.yaml" ".vault-pass" \
+             "myvault.yml" "prod-vault.yaml" "x.vault-pass" )
+  sup_ci=(    0 0 0 0 0 0   1 1 1 1 1 1 1 1 1 1 1 1   1 1 1 1   0 0 0 0   0 0 0 )
   sup_pat=(   "$env_pat" "$env_pat" "$env_pat" "$env_pat" "$env_pat" "$env_pat" \
               "$cred_pat" "$cred_pat" "$cred_pat" "$cred_pat" "$cred_pat" "$cred_pat" "$cred_pat" \
               "$cred_pat" "$cred_pat" "$cred_pat" "$cred_pat" "$cred_pat" \
-              "$ci_pat" "$ci_pat" "$ci_pat" "$ci_pat" )
+              "$cred_pat" "$cred_pat" "$cred_pat" "$cred_pat" \
+              "$ci_pat" "$ci_pat" "$ci_pat" "$ci_pat" \
+              "$ci_pat" "$ci_pat" "$ci_pat" )
   for i in "${!sup_reps[@]}"; do
     n=$((n+1))
     rp="${sup_reps[$i]}"; pat="${sup_pat[$i]}"

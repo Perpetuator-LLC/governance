@@ -183,21 +183,26 @@ done
 
 [[ ${#candidates[@]} -eq 0 ]] && exit 0
 
-# A credential-looking name is hash-only even as an interpreter target (`bash ./id_rsa`): a SUPERSET
-# of write-safety-gate.sh's own three secret patterns (lines near `deny env-file-write`,
-# `deny credential-file-write`, `deny ci-secret-write`), plus the dotfiles that hold tokens. A name
-# that hook already refuses to let an agent WRITE must at least be hash-only when this hook sees it
-# EXECUTED (coa c200197 B3: the basename regex anchored `.env` and `credentials` at the START of the
-# name, so `prod.env`, `app.env` and `.git-credentials` slipped through unredacted, and `vault.yml`/
-# `vault.yaml` were missing outright). Lowercased with `tr`, not `${var,,}` (bash-4-only, governance#284).
+# A credential-looking PATH is hash-only even as an interpreter target (`bash ./id_rsa`): a SUPERSET
+# of write-safety-gate.sh's own three secret patterns, matched the SAME WAY that hook matches them —
+# against the full path, never just the basename (cisa c200381: a basename-only check missed a
+# script stored under a `secrets/` or `credentials/` DIRECTORY, which is the likeliest place for an
+# inline secret to live, and exactly what write-safety-gate already refuses to let an agent WRITE).
+# Plus the dotfiles and extra shapes that hook doesn't cover. Lowercased with `tr`, not `${var,,}`
+# (bash-4-only, governance#284).
 is_secret_path() {
-  local p b
+  local p
   p=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
-  b="${1##*/}"
-  b=$(printf '%s' "$b" | tr '[:upper:]' '[:lower:]')
-  [[ "$p" =~ (^|/)\.(ssh|aws|gcloud|gnupg|docker|kube)/ ]] && return 0
-  [[ "$p" =~ \.github/.*secret ]] && return 0
-  [[ "$b" =~ ^(\.envrc|\.netrc|\.npmrc|\.pypirc|\.pgpass|\.vault-pass|vault\.ya?ml|id_.*|.*\.env(\..*)?|.*credentials.*|.*creds.*|.*secret.*|.*token.*|.*\.(pem|key|p12|pfx|jks))$ ]]
+  # write-safety-gate's own three patterns (hooks/write-safety-gate.sh), unanchored over the path:
+  [[ "$p" =~ (\.env$|\.env\.(prod|production|staging|live)|\.env\.local$) ]] && return 0
+  [[ "$p" =~ (credentials|secrets|\.pem$|\.key$|\.p12$|\.pfx$|\.jks$|id_rsa|id_ed25519|\.ssh/|\.aws/|\.gcloud/) ]] && return 0
+  [[ "$p" =~ (\.github/.*secret|vault\.ya?ml|\.vault-pass) ]] && return 0
+  # extra: shapes write-safety-gate doesn't guard, still worth hash-only here
+  [[ "$p" =~ (^|/)(\.envrc|\.netrc|\.npmrc|\.pypirc|\.pgpass)$ ]] && return 0
+  [[ "$p" =~ (^|/)id_[^/]*$ ]] && return 0
+  [[ "$p" =~ (creds|token) ]] && return 0
+  [[ "$p" =~ (^|/)\.(gnupg|docker|kube)/ ]] && return 0
+  return 1
 }
 sha256_of() { { shasum -a 256 "$1" 2>/dev/null || sha256sum "$1" 2>/dev/null; } | awk '{print $1; exit}'; }
 to_epoch() {  # ISO-8601 UTC -> epoch seconds (GNU or BSD date); empty when unparseable
