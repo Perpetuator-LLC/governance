@@ -199,6 +199,35 @@ out=$(run_gate mcp__perpetuator__gitea_comment_on_issue comment "see c165925 for
 [[ $rc -eq 0 ]] && pass "coa c189239: \"comment NNN\" prose counts as an id-bearing context" \
   || fail "coa c189239: \"comment NNN\" prose was not recognized (rc=$rc): $out"
 
+# --- 1j. governance#451 (cisa P1): only tool RESULTS and user/peer messages count as "minted" — the
+#     assistant's OWN text and its own tool_use.input never do. A top-level "assistant" entry is the
+#     model's own turn; Claude Code wraps a real tool_result the same way it wraps a genuine human
+#     prompt (both arrive as a "user"-type entry), so excluding only "assistant" keeps both. ---
+T1j="$TMP/t1j.jsonl"
+mktranscript "$T1j" '{"type":"assistant","tool_use_input":{"message":"see c555556 for context"}}'
+out=$(run_gate SendMessage message "see c555556 for context" "$T1j"); rc=$?
+[[ $rc -eq 2 ]] && pass "governance#451: an id seen ONLY in an earlier assistant tool_use input is refused" \
+  || fail "governance#451: an id from an assistant tool_use input was wrongly allowed (rc=$rc): $out"
+# the mirror control: the SAME id, this time seen in a genuine tool RESULT, is allowed
+T1j2="$TMP/t1j2.jsonl"
+mktranscript "$T1j2" '{"type":"tool_result","content":"comment posted: https://forge/x/issues/9#issuecomment-555557"}'
+out=$(run_gate SendMessage message "see c555557 for context" "$T1j2"); rc=$?
+[[ $rc -eq 0 ]] && pass "governance#451 control: the same id shape seen in an earlier tool_result is allowed" \
+  || fail "governance#451 control: an id seen in a tool_result was wrongly refused (rc=$rc): $out"
+# assistant PROSE (not a tool_use input, just the model's own text) is excluded the same way
+T1j3="$TMP/t1j3.jsonl"
+mktranscript "$T1j3" '{"type":"assistant","content":"I will cite c555558 once it exists"}'
+out=$(run_gate SendMessage message "see c555558 for context" "$T1j3"); rc=$?
+[[ $rc -eq 2 ]] && pass "governance#451: an id seen only in the assistant's OWN prose is refused" \
+  || fail "governance#451: an id in assistant prose was wrongly allowed (rc=$rc): $out"
+# governance#451 item 3: the PENDING call's own body, already flushed to the transcript (as an
+# assistant tool_use entry, the live timing case the docstring names) must not satisfy itself
+T1j4="$TMP/t1j4.jsonl"
+mktranscript "$T1j4" '{"type":"assistant","tool_use_input":{"name":"SendMessage","input":{"message":"confirming c555559 now"}}}'
+out=$(run_gate SendMessage message "confirming c555559 now" "$T1j4"); rc=$?
+[[ $rc -eq 2 ]] && pass "governance#451 item 3: the pending call's own body, already flushed as a tool_use entry, does not satisfy itself" \
+  || fail "governance#451 item 3: the pending call's own flushed body wrongly allowed itself (rc=$rc): $out"
+
 # --- 2. the SAME id with no earlier occurrence is refused ---
 T2="$TMP/t2.jsonl"
 mktranscript "$T2" '{"type":"tool_result","content":"unrelated"}'

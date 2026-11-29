@@ -323,6 +323,16 @@ def read_transcript(path):
             obj = json.loads(line)
         except ValueError:
             continue
+        # governance#451: a top-level "assistant" entry is the model's OWN turn — its own prose and
+        # its own PENDING tool_use.input live only here, never inside a "user" entry. Claude Code
+        # wraps a real tool_result the same way it wraps a genuine human prompt: both arrive as a
+        # "user"-type entry (a tool_result rides back as that role, same as the Anthropic API sends
+        # it), so excluding only "assistant" keeps both of those, and excludes nothing else. Counting
+        # assistant content let an id the agent itself had only ever TYPED serve as its own
+        # provenance — exactly the guess this whole gate exists to catch, and live on a harness that
+        # flushes the pending call's own tool_use to the transcript before its PreToolUse hook runs.
+        if isinstance(obj, dict) and obj.get("type") == "assistant":
+            continue
         chunks.append("\n".join(_walk_leaves(obj, id_context)))
     text = "\n".join(chunks)
     id_context.update(m.group(1) for m in COMMENT_PROSE_RX.finditer(text))
