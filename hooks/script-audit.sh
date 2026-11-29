@@ -126,11 +126,6 @@ for tok in $(printf '%s\n' "$cmd" | tr ';|&()\n<>' ';;;;;;  ' | sed 's/;/ ; /g')
     cmdpos=1; armed=0; wrap=""; wrap_pos_pending=0; wrap_arg_pending=0
     continue
   fi
-  if [[ "$tok" =~ ^(bash|sh|zsh|dash|source|\.|python|python2|python3|node)$ ]]; then
-    armed=1; cmdpos=0
-    if [[ "$tok" == source || "$tok" == . ]]; then armed_src=1; else armed_src=0; fi
-    continue
-  fi
   if [[ $armed -eq 1 ]]; then
     [[ "$tok" == -* ]] && continue      # skip interpreter flags (bash -x foo.sh, python3 -u x.py), stay armed
     candidates+=("$tok")
@@ -165,6 +160,16 @@ for tok in $(printf '%s\n' "$cmd" | tr ';|&()\n<>' ';;;;;;  ' | sed 's/;/ ; /g')
       continue
     fi
     wrap=""; wrap_pos_pending=0; wrap_arg_pending=0
+    # `tok` is now the real target: an interpreter word arms the NEXT token, direct execution is a
+    # candidate right here. Reached ONLY in command position (bare, or through a wrapper above) — an
+    # interpreter name appearing as a plain ARGUMENT (`grep -n python ./x`) must never arm (coa
+    # c200197 B1: matching the interpreter word unconditionally, anywhere in the command, had copied
+    # the next argument's file contents whenever it merely happened to spell an interpreter's name).
+    if [[ "$tok" =~ ^(bash|sh|zsh|dash|source|\.|python|python2|python3|node)$ ]]; then
+      armed=1; cmdpos=0
+      if [[ "$tok" == source || "$tok" == . ]]; then armed_src=1; else armed_src=0; fi
+      continue
+    fi
     cmdpos=0
     # direct execution of the command word: a relative path, or a recognizable script file
     if [[ "$tok" == ./* || "$tok" == ../* \
@@ -178,16 +183,21 @@ done
 
 [[ ${#candidates[@]} -eq 0 ]] && exit 0
 
-# A credential-looking name is hash-only even as an interpreter target (`bash ./id_rsa`): the list
-# write-safety-gate.sh guards, plus the dotfiles that hold tokens. Lowercased with `tr`, not
-# `${var,,}` (bash-4-only, governance#284).
+# A credential-looking name is hash-only even as an interpreter target (`bash ./id_rsa`): a SUPERSET
+# of write-safety-gate.sh's own three secret patterns (lines near `deny env-file-write`,
+# `deny credential-file-write`, `deny ci-secret-write`), plus the dotfiles that hold tokens. A name
+# that hook already refuses to let an agent WRITE must at least be hash-only when this hook sees it
+# EXECUTED (coa c200197 B3: the basename regex anchored `.env` and `credentials` at the START of the
+# name, so `prod.env`, `app.env` and `.git-credentials` slipped through unredacted, and `vault.yml`/
+# `vault.yaml` were missing outright). Lowercased with `tr`, not `${var,,}` (bash-4-only, governance#284).
 is_secret_path() {
   local p b
   p=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
   b="${1##*/}"
   b=$(printf '%s' "$b" | tr '[:upper:]' '[:lower:]')
   [[ "$p" =~ (^|/)\.(ssh|aws|gcloud|gnupg|docker|kube)/ ]] && return 0
-  [[ "$b" =~ ^(\.env(\..*)?|\.envrc|\.netrc|\.npmrc|\.pypirc|\.pgpass|\.vault-pass|id_.*|credentials.*|.*creds.*|.*secret.*|.*token.*|.*\.(pem|key|p12|pfx|jks))$ ]]
+  [[ "$p" =~ \.github/.*secret ]] && return 0
+  [[ "$b" =~ ^(\.envrc|\.netrc|\.npmrc|\.pypirc|\.pgpass|\.vault-pass|vault\.ya?ml|id_.*|.*\.env(\..*)?|.*credentials.*|.*creds.*|.*secret.*|.*token.*|.*\.(pem|key|p12|pfx|jks))$ ]]
 }
 sha256_of() { { shasum -a 256 "$1" 2>/dev/null || sha256sum "$1" 2>/dev/null; } | awk '{print $1; exit}'; }
 to_epoch() {  # ISO-8601 UTC -> epoch seconds (GNU or BSD date); empty when unparseable

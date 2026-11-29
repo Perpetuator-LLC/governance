@@ -181,6 +181,89 @@ rc=$(run "$h" "grep foo $f")
   && ok "an ordinary command ('grep foo <file>') is not mistaken for a wrapper: no candidate" \
   || bad "an ordinary leading word was mistaken for a wrapper"
 
+# --- B1 (coa c200197, PR 461 r3): an interpreter word only ARMS in COMMAND POSITION, never as a
+#     plain ARGUMENT. Before this fix the interpreter regex matched the token ANYWHERE in the
+#     command, so an ordinary command whose argument merely CONTAINED an interpreter word copied
+#     that argument's file into the log in full.
+b1_cases=(
+  "grep -n python __T__"
+  "grep -c node __T__"
+  "echo sh __T__"
+)
+for spec in "${b1_cases[@]}"; do
+  n=$((n+1))
+  h="$TMP/home-b1-$n"; mkdir -p "$h"
+  f="$TMP/b1-$n.conf"; printf 'marker-b1-%s\n' "$n" > "$f"
+  bcmd="${spec/__T__/$f}"
+  rc=$(run "$h" "$bcmd")
+  [ "$rc" = 0 ] && ! logged "$h" "marker-b1-$n" && ! logged "$h" "script=$f " \
+    && ok "'$bcmd': the interpreter word is an ARGUMENT here, not command position -- no record at all" \
+    || bad "'$bcmd': an interpreter word as a plain argument wrongly armed capture"
+done
+
+# --- B2 (coa c200197): the command-position guard itself, isolated from the name list. A3/A4 above
+#     use creds.ini, whose content the name list hides either way, so a mutant that removes the
+#     cmdpos==1 guard entirely cannot be told apart from a working guard by their output alone. A
+#     PLAIN, non-secret-shaped name used only as an ARGUMENT must leave NO record at all.
+h="$TMP/home-b2-wc"; mkdir -p "$h"
+f="$TMP/b2-plain.sh"; printf 'marker-b2-plain\n' > "$f"
+rc=$(run "$h" "wc -l $f")
+[ "$rc" = 0 ] && ! logged "$h" "marker-b2-plain" && ! logged "$h" "script=$f " \
+  && ok "'wc -l <plain file>' (an ARGUMENT, not creds-named): no record at all" \
+  || bad "'wc -l <plain file>' produced a record (command-position guard not isolated from the name list)"
+h="$TMP/home-b2-cp"; mkdir -p "$h"
+f="$TMP/b2-plain2.sh"; printf 'marker-b2-plain2\n' > "$f"
+rc=$(run "$h" "cp $f $TMP/b2-dst")
+[ "$rc" = 0 ] && ! logged "$h" "marker-b2-plain2" && ! logged "$h" "script=$f " \
+  && ok "'cp <plain file> <dst>' (an ARGUMENT, not creds-named): no record at all" \
+  || bad "'cp <plain file> <dst>' produced a record (command-position guard not isolated from the name list)"
+
+# --- B3 (coa c200197 + cos addendum): the secret-name list is a SUPERSET of write-safety-gate's own
+#     list. Read BOTH patterns from their LIVE source (not copied into this test) and prove, for a
+#     representative instance of every alternative write-safety-gate blocks, that (a) write-safety-
+#     gate's own pattern really does match it (the representative is honest) and (b) script-audit's
+#     is_secret_path keeps it hash-only too. coa's finding (prod.env, app.env, .git-credentials,
+#     vault.yml/vault.yaml slipping through here) is exactly the drift this would have caught.
+WSG="$ROOT/hooks/write-safety-gate.sh"
+pat_before() { grep -B1 -F "$2" "$1" 2>/dev/null | head -1 | sed -E "s/^[^']*'(.*)'.*/\1/"; }
+env_pat=$(pat_before "$WSG" "deny env-file-write")
+cred_pat=$(pat_before "$WSG" "deny credential-file-write")
+ci_pat=$(pat_before "$WSG" "deny ci-secret-write")
+if [[ -z "$env_pat" || -z "$cred_pat" || -z "$ci_pat" ]]; then
+  bad "could not read write-safety-gate's 3 secret patterns from its live source (fix the extraction, not the claim)"
+else
+  sup_reps=( "prod.env" "app.env" "x.env.prod" "x.env.production" "x.env.staging" "x.env.local" \
+             ".git-credentials" "app-secrets.json" "x.pem" "x.key" "x.p12" "x.pfx" "x.jks" \
+             "id_rsa" "id_ed25519" "a/.ssh/b" "a/.aws/b" "a/.gcloud/b" \
+             ".github/secrets/deploy.yml" "vault.yml" "vault.yaml" ".vault-pass" )
+  sup_ci=(    0 0 0 0 0 0   1 1 1 1 1 1 1 1 1 1 1 1   0 0 0 0 )
+  sup_pat=(   "$env_pat" "$env_pat" "$env_pat" "$env_pat" "$env_pat" "$env_pat" \
+              "$cred_pat" "$cred_pat" "$cred_pat" "$cred_pat" "$cred_pat" "$cred_pat" "$cred_pat" \
+              "$cred_pat" "$cred_pat" "$cred_pat" "$cred_pat" "$cred_pat" \
+              "$ci_pat" "$ci_pat" "$ci_pat" "$ci_pat" )
+  for i in "${!sup_reps[@]}"; do
+    n=$((n+1))
+    rp="${sup_reps[$i]}"; pat="${sup_pat[$i]}"
+    matched=1
+    if [ "${sup_ci[$i]}" = 1 ]; then
+      printf '%s' "$rp" | grep -qiE "$pat" || matched=0
+    else
+      printf '%s' "$rp" | grep -qE "$pat" || matched=0
+    fi
+    if [ "$matched" = 0 ]; then
+      bad "superset check: '$rp' does not even match write-safety-gate's own pattern (fix the representative, not the hook)"
+      continue
+    fi
+    h="$TMP/home-sup-$n"; mkdir -p "$h/w/$(dirname "$rp")"
+    f="$h/w/$rp"
+    printf 'FAKEKEY=CANARYqpSUP%s\n' "$n" > "$f"
+    rc=$( (cd "$h/w" && bash_json "bash $rp" | HOME="$h" env -u CLAUDE_TOOL_INPUT bash "$HOOK" >"$TMP/out" 2>"$TMP/err"); echo $? )
+    [ "$rc" = 0 ] && ! logged "$h" "CANARYqpSUP$n" && logged "$h" "content withheld (credential-name)" \
+      && ok "superset: '$rp' (on write-safety-gate's own list) is ALSO hash-only in script-audit" \
+      || bad "superset BROKEN: '$rp' is on write-safety-gate's list but script-audit did not treat it as secret"
+  done
+fi
+
 # --- a file that does not resolve (missing, or an unexpanded var) is skipped SILENTLY ------------
 h="$TMP/home-missing"; mkdir -p "$h"
 rc=$(run "$h" "bash $TMP/does-not-exist.sh")
