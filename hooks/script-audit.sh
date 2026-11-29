@@ -216,22 +216,37 @@ is_secret_path() {
   return 1
 }
 sha256_of() { { shasum -a 256 "$1" 2>/dev/null || sha256sum "$1" 2>/dev/null; } | awk '{print $1; exit}'; }
-# The secret check must see where a candidate REALLY lives, not the token typed (cisa c200696): run
-# from inside a `secrets/` directory, `./deploy.sh` never mentions "secrets" in its own text, and a
-# symlink's own name (`./run.sh`) never mentions its target's. `realpath`/python3's realpath resolve
-# every symlink in the path, including the candidate's OWN last component if it is itself a link; the
-# `cd -P`/`pwd -P` fallback resolves only the DIRECTORY portion (good enough when neither tool exists,
-# not a correctness claim for a symlinked leaf).
-resolve_path() {  # resolve_path <path> -> absolute, symlink-resolved path (best effort)
-  local p="$1" r dir base
+# The secret check must see where a candidate REALLY lives, not just the token typed (cisa c200696):
+# run from inside a `secrets/` directory, `./deploy.sh` never mentions "secrets" in its own text, and
+# a symlink's own name (`./run.sh`) never mentions its target's. `realpath`/python3's realpath resolve
+# every symlink in the path, including the candidate's OWN last component if it is itself a link.
+# Prints NOTHING (fail closed, coa c201360 E3) when neither tool is present: a `cd -P`/`pwd -P`
+# fallback only ever resolved the DIRECTORY portion, leaving a symlinked LEAF unresolved and its
+# content copied on a host with neither tool -- untestable in CI either, since both ship everywhere
+# this suite runs. Never reached today; the caller below treats an empty result as secret-shaped.
+resolve_path() {  # resolve_path <path> -> absolute, symlink-resolved path, or EMPTY if neither tool exists
+  local p="$1" r
   if command -v realpath >/dev/null 2>&1; then
     r=$(realpath "$p" 2>/dev/null) && [[ -n "$r" ]] && { printf '%s' "$r"; return; }
   fi
   if command -v python3 >/dev/null 2>&1; then
     r=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$p" 2>/dev/null) && [[ -n "$r" ]] && { printf '%s' "$r"; return; }
   fi
-  dir=$(dirname "$p"); base=$(basename "$p")
-  if r=$(cd -P "$dir" 2>/dev/null && pwd -P); then printf '%s/%s' "$r" "$base"; else printf '%s' "$p"; fi
+}
+# coa c201360 E2 (the mirror of cisa c200696; resolving must never REPLACE the typed check, only add
+# to it): a link INSIDE `secrets/` pointing OUT (`secrets/link.sh` -> `../plain.sh`) has a typed path
+# write-safety-gate itself would refuse to write, but a RESOLVED-only check follows the link away from
+# "secrets" and wrongly copies it in full. Hash-only when EITHER side says secret: the typed token
+# made absolute against $PWD (what write-safety-gate sees, no symlinks followed), OR the fully
+# resolved path (what the file really is). coa c201360 E3: a candidate resolve_path cannot resolve at
+# all is hash-only unconditionally, never reaching either side of that check.
+candidate_is_secret() {  # candidate_is_secret <path> -> exit 0 (secret, hash-only) or 1 (not secret)
+  local f="$1" resolved unresolved
+  resolved=$(resolve_path "$f")
+  [[ -z "$resolved" ]] && return 0
+  unresolved="$f"
+  [[ "$unresolved" == /* ]] || unresolved="${PWD}/${unresolved}"
+  is_secret_path "$unresolved" || is_secret_path "$resolved"
 }
 to_epoch() {  # ISO-8601 UTC -> epoch seconds (GNU or BSD date); empty when unparseable
   local e
@@ -285,7 +300,7 @@ for i in "${!candidates[@]}"; do
   [[ -f "$f" && -r "$f" ]] || continue   # unresolved ($VAR, missing, cd'd-away) → skip silently
   [[ -f "$LOG" ]] || { : > "$LOG"; chmod 600 "$LOG"; } 2>/dev/null
   sha=$(sha256_of "$f")
-  if [[ "${cand_src[$i]}" == 1 ]] || is_secret_path "$(resolve_path "$f")"; then
+  if [[ "${cand_src[$i]}" == 1 ]] || candidate_is_secret "$f"; then
     why=credential-name; [[ "${cand_src[$i]}" == 1 ]] && why=sourced
     size=$(wc -c <"$f" 2>/dev/null | tr -d ' ')
     {

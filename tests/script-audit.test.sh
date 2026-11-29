@@ -321,20 +321,85 @@ fi
 # `is_secret_path` on the TYPED token missed both: run from inside a `secrets/` directory, a bare
 # `./deploy.sh` never mentions "secrets" in its own text; a symlink's own name never mentions its
 # target's. Resolving to the absolute, symlink-resolved path before the check closes both.
-h="$TMP/home-cwd-secrets"; mkdir -p "$h/w/secrets"
+#
+# coa c201360 E1: the fixture ROOTS below must not themselves look secret-shaped, or a change that
+# only makes the path absolute (never actually following a symlink) would still pass by accident --
+# exactly how a mutant disabling real resolution survived against the old fixture names
+# (home-cwd-secrets, home-symlink-secrets), which put "secrets" in the HOME path itself. Asserted
+# directly against the hook's own is_secret_path, sourced out of the hook file as written.
+is_secret_path_standalone() {  # is_secret_path_standalone <path> -> exit 0 (secret) or 1 (not), same as the hook's own
+  bash -c "$(sed -n '/^is_secret_path() {/,/^}/p' "$HOOK"); is_secret_path \"\$1\"" _ "$1"
+}
+h="$TMP/home-cwd-plain1"; mkdir -p "$h/w/secrets"
+if is_secret_path_standalone "$h"; then
+  bad "fixture root '$h' wrongly looks secret-shaped on its own -- rename it (E1)"
+else
+  ok "fixture root '$h' is NOT secret-shaped itself, so the pass below is not an accident"
+fi
 printf 'FAKEKEY=CANARYqpCWD\n' > "$h/w/secrets/deploy.sh"
 rc=$( (cd "$h/w/secrets" && bash_json "./deploy.sh" | HOME="$h" env -u CLAUDE_TOOL_INPUT bash "$HOOK" >"$TMP/out" 2>"$TMP/err"); echo $? )
 [ "$rc" = 0 ] && ! logged "$h" "CANARYqpCWD" && logged "$h" "content withheld (credential-name)" \
   && ok "cwd inside secrets/, './deploy.sh' (a typed token that never says 'secrets'): hash-only" \
   || bad "cwd inside secrets/, './deploy.sh': the canary leaked (typed-path check, not the resolved path)"
 
-h="$TMP/home-symlink-secrets"; mkdir -p "$h/w/secrets"
+h="$TMP/home-link-plain2"; mkdir -p "$h/w/secrets"
+if is_secret_path_standalone "$h"; then
+  bad "fixture root '$h' wrongly looks secret-shaped on its own -- rename it (E1)"
+else
+  ok "fixture root '$h' is NOT secret-shaped itself, so the pass below is not an accident"
+fi
 printf 'FAKEKEY=CANARYqpLINK\n' > "$h/w/secrets/x.sh"
 ln -s secrets/x.sh "$h/w/run.sh"
 rc=$( (cd "$h/w" && bash_json "./run.sh" | HOME="$h" env -u CLAUDE_TOOL_INPUT bash "$HOOK" >"$TMP/out" 2>"$TMP/err"); echo $? )
 [ "$rc" = 0 ] && ! logged "$h" "CANARYqpLINK" && logged "$h" "content withheld (credential-name)" \
   && ok "'./run.sh' symlinked to secrets/x.sh (the LINK's own name never says 'secrets'): hash-only" \
   || bad "'./run.sh' -> secrets/x.sh: the canary leaked (checked the link's name, not its target)"
+
+# --- coa c201360 E2 (the mirror of c200696; a regression resolving can introduce on its own): a link
+#     INSIDE secrets/ that points OUT must still be hash-only. The TYPED path says "secrets" (and is
+#     exactly what write-safety-gate itself would refuse to write), but the RESOLVED path escapes to a
+#     plain file outside it -- resolving must ADD a check, never REPLACE the typed one. From both the
+#     cwd the link is reached from AND from inside secrets/ itself.
+h="$TMP/home-outlink1"; mkdir -p "$h/w/secrets"
+printf 'FAKEKEY=CANARYqpOUT1\n' > "$h/w/plain.sh"
+ln -s ../plain.sh "$h/w/secrets/link.sh"
+rc=$( (cd "$h/w" && bash_json "bash secrets/link.sh" | HOME="$h" env -u CLAUDE_TOOL_INPUT bash "$HOOK" >"$TMP/out" 2>"$TMP/err"); echo $? )
+[ "$rc" = 0 ] && ! logged "$h" "CANARYqpOUT1" && logged "$h" "content withheld (credential-name)" \
+  && ok "a link INSIDE secrets/ pointing OUT (secrets/link.sh -> ../plain.sh), from cwd w: still hash-only" \
+  || bad "secrets/link.sh -> ../plain.sh (cwd w): the canary leaked (resolving REPLACED the typed check)"
+
+h="$TMP/home-outlink2"; mkdir -p "$h/w/secrets"
+printf 'FAKEKEY=CANARYqpOUT2\n' > "$h/w/plain.sh"
+ln -s ../plain.sh "$h/w/secrets/link.sh"
+rc=$( (cd "$h/w/secrets" && bash_json "bash link.sh" | HOME="$h" env -u CLAUDE_TOOL_INPUT bash "$HOOK" >"$TMP/out" 2>"$TMP/err"); echo $? )
+[ "$rc" = 0 ] && ! logged "$h" "CANARYqpOUT2" && logged "$h" "content withheld (credential-name)" \
+  && ok "a link INSIDE secrets/ pointing OUT, from cwd secrets/ itself: still hash-only" \
+  || bad "secrets/link.sh -> ../plain.sh (cwd secrets/): the canary leaked (resolving REPLACED the typed check)"
+
+# --- coa c201360 E3: when neither realpath nor python3's realpath can resolve a candidate at all,
+#     FAIL CLOSED -- hash-only, unconditionally, never falling through to copy its content on the
+#     unproven assumption it is safe. A custom PATH shadows realpath (always fails) and python3 (fails
+#     ONLY the os.path.realpath call, so the hook's own JSON parsing -- which also needs python3 here,
+#     since this sandbox has no jq -- keeps working; only path RESOLUTION is unavailable).
+NORP="$TMP/no-realpath-bin"; mkdir -p "$NORP"
+printf '#!/bin/sh\nexit 1\n' > "$NORP/realpath"; chmod +x "$NORP/realpath"
+REALPY="$(command -v python3)"
+cat > "$NORP/python3" <<SH
+#!/bin/sh
+for a in "\$@"; do
+  case "\$a" in
+    *os.path.realpath*) exit 1 ;;
+  esac
+done
+exec "$REALPY" "\$@"
+SH
+chmod +x "$NORP/python3"
+h="$TMP/home-e3-failclosed"; mkdir -p "$h/w"
+printf 'FAKEKEY=CANARYqpE3\n' > "$h/w/target.sh"
+rc=$( (cd "$h/w" && bash_json "bash target.sh" | HOME="$h" env -u CLAUDE_TOOL_INPUT PATH="$NORP:$PATH" bash "$HOOK" >"$TMP/out" 2>"$TMP/err"); echo $? )
+[ "$rc" = 0 ] && ! logged "$h" "CANARYqpE3" && logged "$h" "content withheld (credential-name)" \
+  && ok "neither realpath nor python3 can resolve the path: hash-only, fail closed (E3)" \
+  || bad "with resolution unavailable, the canary leaked instead of failing closed (E3)"
 
 # --- a file that does not resolve (missing, or an unexpanded var) is skipped SILENTLY ------------
 h="$TMP/home-missing"; mkdir -p "$h"
