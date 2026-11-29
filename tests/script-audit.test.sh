@@ -317,6 +317,25 @@ else
   done
 fi
 
+# --- cisa c200696: the secret check sees where a candidate REALLY lives, not the token typed -------
+# `is_secret_path` on the TYPED token missed both: run from inside a `secrets/` directory, a bare
+# `./deploy.sh` never mentions "secrets" in its own text; a symlink's own name never mentions its
+# target's. Resolving to the absolute, symlink-resolved path before the check closes both.
+h="$TMP/home-cwd-secrets"; mkdir -p "$h/w/secrets"
+printf 'FAKEKEY=CANARYqpCWD\n' > "$h/w/secrets/deploy.sh"
+rc=$( (cd "$h/w/secrets" && bash_json "./deploy.sh" | HOME="$h" env -u CLAUDE_TOOL_INPUT bash "$HOOK" >"$TMP/out" 2>"$TMP/err"); echo $? )
+[ "$rc" = 0 ] && ! logged "$h" "CANARYqpCWD" && logged "$h" "content withheld (credential-name)" \
+  && ok "cwd inside secrets/, './deploy.sh' (a typed token that never says 'secrets'): hash-only" \
+  || bad "cwd inside secrets/, './deploy.sh': the canary leaked (typed-path check, not the resolved path)"
+
+h="$TMP/home-symlink-secrets"; mkdir -p "$h/w/secrets"
+printf 'FAKEKEY=CANARYqpLINK\n' > "$h/w/secrets/x.sh"
+ln -s secrets/x.sh "$h/w/run.sh"
+rc=$( (cd "$h/w" && bash_json "./run.sh" | HOME="$h" env -u CLAUDE_TOOL_INPUT bash "$HOOK" >"$TMP/out" 2>"$TMP/err"); echo $? )
+[ "$rc" = 0 ] && ! logged "$h" "CANARYqpLINK" && logged "$h" "content withheld (credential-name)" \
+  && ok "'./run.sh' symlinked to secrets/x.sh (the LINK's own name never says 'secrets'): hash-only" \
+  || bad "'./run.sh' -> secrets/x.sh: the canary leaked (checked the link's name, not its target)"
+
 # --- a file that does not resolve (missing, or an unexpanded var) is skipped SILENTLY ------------
 h="$TMP/home-missing"; mkdir -p "$h"
 rc=$(run "$h" "bash $TMP/does-not-exist.sh")
