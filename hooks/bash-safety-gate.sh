@@ -327,7 +327,7 @@ sys.exit(0)
 PY
 )
     if [[ $? -ne 0 ]]; then
-      deny ssh-shape-not-allowed "this command mentions ssh/scp/sftp/rsync's remote-shell flag/GIT_SSH*/core.sshCommand ($ssh_shape_reason), and this gate allows only ssh [-o ControlPath=none] [-o <allowed opt>]... <host> [<remote command>] -- every other shape needs a human to run it. The durable control is server-side (perpetuator/mcp#2812: sshd MaxSessions 1), not this gate or your ssh config."
+      deny ssh-shape-not-allowed "this command mentions ssh/scp/sftp/rsync's remote-shell flag/GIT_SSH*/core.sshCommand ($ssh_shape_reason), and this gate allows only ssh [-o ControlPath=none] [-o <allowed opt>]... <host> [<remote command>] -- every other shape needs a human to run it. sshd MaxSessions 1 (perpetuator/mcp#2812) caps CONCURRENT sessions only, not a later reused one -- the durable control is a server-side Match block disabling a persisting master for this host, plus per-use key presence, pending that same ticket's owner decision."
     fi
   else
     # Without python3 there is no way to parse the command to confirm it matches the one allowed

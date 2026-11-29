@@ -16,9 +16,14 @@
 #
 # This hook is defence in depth, never the control (cisa c201620): OpenSSH gives command-line options
 # PRECEDENCE over ~/.ssh/config, so ControlMaster no / ControlPath none there is only a DEFAULT an
-# agent's own command line can still override. The durable control is server-side, where an agent
-# cannot override it — perpetuator/mcp#2812 (sshd MaxSessions 1 via IaC, a read-only `sshd -T` check,
-# per-use presence on the key) — linked from the hook's own header comment and core/domains/security.md.
+# agent's own command line can still override. `sshd MaxSessions 1` (perpetuator/mcp#2812, IaC, a
+# read-only `sshd -T` check) caps only CONCURRENT channels on one connection — it closes the PARALLEL
+# ride, never a SEQUENTIAL one: a master a ControlPersist duration keeps alive after its first session
+# ends can still carry the next session, touch-free, for any process running as that user. The durable
+# control, where an agent cannot override it, is a server-side Match block disabling a persisting
+# master for presence-gated hosts specifically (ControlMaster no / ControlPersist no there), plus
+# per-use presence on the key — pending a human decision on that same ticket, linked from the hook's
+# own header comment and core/domains/security.md (cisa's correction, c202111).
 #
 # A DELIBERATE trade, not a defect: a command that merely MENTIONS "ssh" with no actual invocation
 # (`echo "use ssh -M"`, `git log --grep ssh`, `env | grep ssh`) is now also refused. coa withdrew r4's
