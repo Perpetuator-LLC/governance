@@ -168,8 +168,14 @@ ARG_FLAGS = set("BbcDEeFIiJLlmOopQRSWw")
 SEP = {"&&", "||", ";", "|", "&", "|&", "\n"}
 # coa DIRECTION c201426 item 2: ssh/scp/sftp named through a wrapper, a subshell, or a leading
 # VAR=value, found by what it resolves to rather than only a bare first word in command position.
-WRAPPERS = {"command", "env", "exec", "nohup", "time", "sudo", "nice", "stdbuf", "xargs"}
+# cisa SEND-BACK c201553: `timeout` added (it takes its own DURATION argument before the real
+# command, handled in locate() below, not just a bare wrapper word).
+WRAPPERS = {"command", "env", "exec", "nohup", "time", "sudo", "nice", "stdbuf", "xargs", "timeout"}
 VARASSIGN = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*=')
+# `timeout [OPTION]... DURATION COMMAND` (GNU coreutils): DURATION is a plain number with an
+# optional single-letter suffix (s/m/h/d). `env [OPTION]... [NAME=VALUE]... COMMAND`: its own flags
+# (cisa named `-i` specifically) sit before the command the same way.
+DURATION_RX = re.compile(r'^[0-9]+(\.[0-9]+)?[smhd]?$')
 
 
 def tokenize(text):
@@ -360,6 +366,15 @@ def locate(seg):
         if tok in WRAPPERS:
             saw_prefix = True
             i += 1
+            # cisa SEND-BACK c201553: `env`'s and `timeout`'s OWN flags (`env -i`, `timeout -k 5`)
+            # sit between the wrapper word and the real command — skipped here so the outer loop's
+            # own VARASSIGN/wrapper/paren checks still see what follows them, the same as a bare
+            # wrapper word with nothing in front of the command at all.
+            if tok in ("env", "timeout"):
+                while i < len(seg) and seg[i].startswith("-") and seg[i] != "--":
+                    i += 1
+            if tok == "timeout" and i < len(seg) and DURATION_RX.match(seg[i]):
+                i += 1
             continue
         break
     if i >= len(seg):
@@ -383,18 +398,76 @@ def embedded(value):
     return kind, argv
 
 
-try:
-    cmd_toks = tokenize(cmd)
-except ValueError:
-    print("the command could not be tokenised to verify it is safe")
-    sys.exit(1)
+def extract_substitutions(seg):
+    """-> [[inner tokens], ...] for every $( ... ) or `...` COMMAND SUBSTITUTION in `seg` (cisa
+    SEND-BACK c201553): bash RUNS the inner command and captures its stdout, regardless of what uses
+    the result — `echo $(ssh -M h true)` and `` echo `ssh -M h true` `` both execute ssh, unseen by a
+    check that only ever looked at a segment's own leading word. `$(` / `)` are depth-counted on the
+    `(`/`)` tokens the tokenizer already split out (a parenthesised subshell nested inside is still
+    captured whole, as part of the same inner command). A backtick span is delimited by a token
+    literally STARTING with a backtick and a later (or the same) token literally ENDING with one —
+    backticks are not in the tokenizer's own punctuation set, so they stay attached to whatever word
+    touches them, the same way shlex leaves them."""
+    found = []
+    i = 0
+    while i < len(seg):
+        tok = seg[i]
+        if tok == "$" and i + 1 < len(seg) and seg[i + 1] == "(":
+            depth = 1
+            j = i + 2
+            inner = []
+            while j < len(seg) and depth > 0:
+                if seg[j] == "(":
+                    depth += 1
+                elif seg[j] == ")":
+                    depth -= 1
+                    if depth == 0:
+                        j += 1
+                        break
+                inner.append(seg[j])
+                j += 1
+            if inner:
+                found.append(inner)
+            i = j
+            continue
+        if tok.startswith("`"):
+            if len(tok) > 1 and tok.endswith("`"):
+                inner_text = tok[1:-1]
+                if inner_text.strip():
+                    try:
+                        found.append(tokenize(inner_text))
+                    except ValueError:
+                        pass
+                i += 1
+                continue
+            inner_tokens = [tok[1:]] if len(tok) > 1 else []
+            j = i + 1
+            closed = False
+            while j < len(seg):
+                nt = seg[j]
+                if nt.endswith("`"):
+                    if len(nt) > 1:
+                        inner_tokens.append(nt[:-1])
+                    closed = True
+                    j += 1
+                    break
+                inner_tokens.append(nt)
+                j += 1
+            if closed:
+                found.append([t for t in inner_tokens if t])
+            i = j
+            continue
+        i += 1
+    return found
 
-reason = None
-located_any = False
-unsure = False
-for seg in segments(cmd_toks):
-    if not seg:
-        continue
+
+def scan_segment(seg):
+    """seg: one command segment's tokens. -> (reason, located_any, unsure) — resolves ssh/scp/sftp
+    directly or through an embedded form carried by this SAME segment, then recurses into any
+    $( ... )/`...` command substitution the segment itself carries (cisa SEND-BACK c201553)."""
+    reason = None
+    located_any = False
+    unsure = False
     kind, argv, ambiguous = locate(seg)
     if kind == "ssh":
         located_any = True
@@ -444,7 +517,36 @@ for seg in segments(cmd_toks):
                     located_any = True
                     reason = scp_sftp_mux(eargv, f"{base0} -c")
                 break
-    if reason:
+
+    if not reason:
+        for inner in extract_substitutions(seg):
+            r, la, un = scan_segment(inner)
+            located_any = located_any or la
+            unsure = unsure or un
+            if r:
+                reason = r
+                break
+
+    return reason, located_any, unsure
+
+
+try:
+    cmd_toks = tokenize(cmd)
+except ValueError:
+    print("the command could not be tokenised to verify it is safe")
+    sys.exit(1)
+
+reason = None
+located_any = False
+unsure = False
+for seg in segments(cmd_toks):
+    if not seg:
+        continue
+    r, la, un = scan_segment(seg)
+    located_any = located_any or la
+    unsure = unsure or un
+    if r:
+        reason = r
         break
 
 # coa DIRECTION c201426 item 2: "if the hint matches and no ssh/scp/sftp argv can be located, deny" —

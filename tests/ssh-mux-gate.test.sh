@@ -259,6 +259,29 @@ check_blocked "git -c core.sshCommand='ssh -M host' push" "D2 control: core.sshC
 check_allowed 'git log --grep ssh' "D2 control: the bare WORD ssh with no wrapper prefix at all stays allowed"
 check_allowed 'echo "use ssh -M"' "D2 control: ssh -M inside an unrelated string argument stays allowed"
 
+echo "── ssh-mux-gate: r4 SEND-BACK (cisa c201553) -- three forms still passed at rc=0: a \$(...) command"
+echo "   substitution, a backtick substitution, and the timeout prefix. Bash RUNS the substitution's"
+echo "   inner command to capture its output regardless of what consumes it, so each one really does"
+echo "   open a master, unseen by a check that only looked at a segment's own leading word."
+check_blocked 'echo $(ssh -M h true)' "c201553: a \$(...) command substitution runs ssh unseen"
+check_blocked 'echo `ssh -M h true`' "c201553: a backtick substitution runs ssh unseen"
+check_blocked 'timeout 5 ssh -M h true' "c201553: the timeout prefix (with its own DURATION argument)"
+check_blocked 'echo $(nohup ssh -M h true)' "c201553 control: a wrapper word INSIDE a substitution is still found"
+check_blocked 'env -0 ssh -M h true' \
+  "c201553: env's OWN flag (-0) is skipped so the wrapped ssh is still found"
+# cisa could not probe `env -i ssh -M h true` herself (c201553): HER OWN copy of this same hook
+# refuses any `env -i`/`-u` command outright already, for an unrelated reason (clearing env vars
+# can lift a git credential-helper override) -- confirmed here from OUTSIDE that gate's own code,
+# and kept as its own control so this file documents why that exact payload needs no ssh-mux KAT.
+check_blocked 'env -i ssh -M h true' \
+  "c201553 control: env -i is refused before reaching the ssh-mux check at all (the credential-helper gate's own rule)"
+# controls: the safe direction through each of these three new paths stays allowed
+check_allowed 'echo $(ssh -o ControlPath=none h true)' "c201553 control: a clean ssh inside \$(...) stays allowed"
+check_allowed 'echo `ssh -o ControlPath=none h true`' "c201553 control: a clean ssh inside backticks stays allowed"
+check_allowed 'timeout 5 ssh -o ControlPath=none h true' "c201553 control: timeout with a clean ssh stays allowed"
+check_allowed 'echo $(date)' "c201553 control: a substitution with no ssh inside it is never flagged"
+check_allowed 'echo $HOME' "c201553 control: an ordinary \$VAR expansion (not a \$(...) substitution) is untouched"
+
 echo "── ssh-mux-gate: D4 -- two guards coa's mutant table found with no KAT of their own"
 check_blocked_env "GIT_SSH_COMMAND='ssh -o ControlPath=/x' git push" \
   "D4(a): a no-target embedded ControlPath override is caught by the direct -o text check alone (no ssh -G to run)" \
