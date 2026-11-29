@@ -67,6 +67,43 @@ out=$("$CC" --vault-root "$V" --baseline "$TMP/b.json" 2>&1); rc=$?
 mkdir -p "$TMP/empty"; "$CC" --vault-root "$TMP/empty" >/dev/null 2>&1; [ $? -eq 2 ] \
   && pass "a root with no markdown is an instrument fault, never a clean vault" || fail "empty root did not exit 2"
 
+# --- governance#458: a RETIRED status with a cadence and no routine is out of scope, not NO-ROUTINE,
+#     but the MIRROR case (retired, with a routine STILL set) is its own real finding --------------
+R="$TMP/retired-vault"; mkdir -p "$R"
+fmr() { printf -- '---\n%s\n---\nbody\n' "$2" > "$R/$1"; }
+fmr superseded-clean.md  $'type: kpi\nstatus: superseded\ncadence: daily'
+fmr parked-clean.md      $'type: kpi\nstatus: parked\ncadence: weekly'
+fmr retired-armed.md     $'type: kpi\nstatus: retired\ncadence: daily\nroutine: nightly-vault'
+fmr archived-clean.md $'type: kpi\nstatus: archived\ncadence: weekly'
+fmr draft-unbound.md     $'type: kpi\nstatus: draft\ncadence: weekly'
+out=$("$CC" --vault-root "$R" 2>&1); rc=$?
+[ $rc -eq 1 ] && pass "retired-vault: exit 1 (the live draft finding alone keeps this red)" \
+  || fail "retired-vault: exit $rc, expected 1"
+! grep -qE '(NO-ROUTINE|ROUTINE-NAMES-NOTHING) +(superseded-clean|parked-clean|archived-clean)\.md' <<<"$out" \
+  && pass "a retired/parked/superseded/archived status with no routine is OUT OF SCOPE, never NO-ROUTINE" \
+  || fail "a retired doc with no routine was wrongly reported: $(grep -E 'superseded-clean|parked-clean|archived-clean' <<<"$out")"
+grep -q '3 out of scope (retired)' <<<"$out" \
+  && pass "the summary line states how many were skipped as retired" \
+  || fail "out-of-scope count missing or wrong: $(grep 'out of scope' <<<"$out")"
+grep -qE 'RETIRED-STILL-ARMED +retired-armed.md' <<<"$out" \
+  && pass "the MIRROR case -- retired but still routined -- is reported as its own category, not hidden" \
+  || fail "retired-armed.md (retired + a live routine) was not reported"
+grep -qE 'NO-ROUTINE +draft-unbound.md' <<<"$out" \
+  && pass "a draft (not retired) with a cadence and no routine still fails -- the check must not go green here" \
+  || fail "draft-unbound.md (a genuinely unbound live KPI) was not reported"
+
+# --- governance#456/#458: a nested checkout (worktree) is excluded, and the exclusion is reported ---
+WT="$R/.claude/worktrees/agent-fakewt"; mkdir -p "$WT"
+printf -- '---\ntype: kpi\ncadence: weekly\n---\nbody\n' > "$WT/ghost.md"
+out=$("$CC" --vault-root "$R" 2>&1)
+! grep -q 'ghost.md' <<<"$out" \
+  && pass "a cadence finding inside .claude/worktrees/ never reaches the report" \
+  || fail "a worktree ghost file was reported"
+grep -q 'SKIPPED directories' <<<"$out" && grep -qE 'worktrees +1 instance.*1 \.md file' <<<"$out" \
+  && pass "the skipped worktree directory is named, with its md-file cost" \
+  || fail "skipped-dirs summary missing or wrong: $(grep -A1 SKIPPED <<<"$out")"
+rm -rf "$R/.claude"
+
 echo
 if [[ $fails -eq 0 ]]; then echo "  ✅ all checks passed"; else echo "  ❌ $fails failed"; fi
 exit $(( fails > 0 ))

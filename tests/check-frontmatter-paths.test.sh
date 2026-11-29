@@ -126,6 +126,27 @@ rc="$(run --vault-root "$V" --vault-root "$V2" --alias "Other/=$S")"
 check "two --vault-root args: a dead path in the SECOND root is reported too, not only the first" \
   "[ '$rc' = '1' ] && grep -q 'Another/Dead.md' '$TMP/out' && grep -q 'Old/Layout/Gone.md' '$TMP/out'"
 
+# --- a nested checkout (worktree) is excluded from the walk entirely (governance#456/#458) ----------
+WT="$V/.claude/worktrees/agent-fake1"; mkdir -p "$WT"
+printf -- '---\nid: ghost\nrelated: Old/Layout/Ghost.md\n---\n' > "$WT/ghost.md"
+rc="$(run --vault-root "$V" --alias "Other/=$S")"
+check "a dead reference inside .claude/worktrees/ never reaches FAILING" \
+  "[ '$rc' = '1' ] && ! grep -q 'Ghost.md' '$TMP/out'"
+check "the skipped worktree directory is named in the report, with its md-file cost" \
+  "grep -q 'SKIPPED directories' '$TMP/out' && grep -qE 'worktrees .*1 instance.*1 \.md file' '$TMP/out'"
+with_wt=$(grep -oE '[0-9]+ md files' "$TMP/out" | head -1)
+rm -rf "$V/.claude"
+rc="$(run --vault-root "$V" --alias "Other/=$S")"
+without_wt=$(grep -oE '[0-9]+ md files' "$TMP/out" | head -1)
+check "md-file count is identical with the worktree present or removed" "[ \"$with_wt\" = \"$without_wt\" ]"
+
+# --- --write-baseline REFUSES when a failing value references a path through an excluded directory --
+printf -- '---\nid: h\nrelated: .claude/worktrees/agent-old/Notes/Thing.md\n---\n' > "$V/notes/wtref.md"
+rc="$(run --vault-root "$V" --baseline "$TMP/b3.json" --write-baseline --alias "Other/=$S")"
+check "writing a baseline is refused (exit 2) when a value points through an excluded directory" \
+  "[ '$rc' = '2' ] && grep -q 'REFUSING' '$TMP/err' && grep -q 'EXCLUDED directory' '$TMP/err' && [ ! -e '$TMP/b3.json' ]"
+rm "$V/notes/wtref.md"
+
 # --- present but unreadable is a failure, not a smaller vault --------------------------------------
 # Root ignores mode bits (CAP_DAC_OVERRIDE), and CI runs the suites as root, so under root the command
 # runs with those capabilities dropped: still uid 0 and owner of $TMP, but the 000 owner bits apply.

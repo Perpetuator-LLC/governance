@@ -10,12 +10,25 @@ consumers read"). This is the check that makes that rule a gate, by frontmatter,
 
   NO-ROUTINE      `cadence:` names a recurrence and `routine:` is absent or empty
   ROUTINE-NAMES-NOTHING  `routine:` is path-shaped and resolves to no file
+  RETIRED-STILL-ARMED    `status:` says this measure is retired and `routine:` is still SET
 
 A `routine:` that is not path-shaped (a task name, a ticket reference) is accepted as declared:
 whether that task is ARMED is a question for the scheduler's own manifest, which this tool does not
 read. A one-time value (`once`, `one-time`, `none`, `ad hoc`, `n/a`) is not a recurrence and needs no
 routine. A frontmatter that will not parse is counted as UNREADABLE, its own number, never folded
 into the findings and never into the clean count.
+
+A document whose `status:` is `superseded`, `parked`, `retired` or `archived` is OUT OF SCOPE for
+NO-ROUTINE and ROUTINE-NAMES-NOTHING: the cadence is a historical record of how often the measure
+*was* read, and nothing should fire for it now, so a missing routine there is correct, not incomplete
+(the predicate "a cadence with no routine is incomplete" is right for a LIVE measure and wrong for a
+retired one). The mirror case is still a real finding, never silenced along with it: a retired
+document whose `routine:` is still set is wasted work measuring something nobody reads, reported as
+its own category rather than passing silently because it happens to have a routine.
+
+A nested checkout (`.claude/worktrees/…`, a bare `worktrees/`) is excluded from the walk entirely —
+the canonical tree's own files read a second time under a path that is routinely created and
+removed — and the exclusion itself is reported, never silent (frontmatter_paths.py's own SKIP_DIRS).
 
 Known findings may be BASELINED (the vault-relative paths, per category); the baseline is printed
 with its size every run so it cannot quietly grow.
@@ -37,16 +50,18 @@ except ImportError:
     sys.exit(2)
 
 ONE_TIME = {"once", "one-time", "one time", "onetime", "none", "ad hoc", "adhoc", "ad-hoc", "n/a", "na"}
+RETIRED_STATUSES = {"superseded", "parked", "retired", "archived"}
 
 
 def scan(roots):
     rep = {"roots": [], "checked": 0, "with_cadence": 0, "no_routine": [], "routine_names_nothing": [],
-           "unreadable": []}
+           "retired_still_armed": [], "out_of_scope_retired": 0, "unreadable": [], "skipped_dirs": []}
     for root in roots:
         root = os.path.abspath(root)
         rep["roots"].append(root)
         sink = []
-        for path, fm_text, _ in iter_markdown(root, sink):
+        skipped = []
+        for path, fm_text, _ in iter_markdown(root, sink, skipped):
             rel = os.path.relpath(path, root)
             try:
                 fm = yaml.safe_load(fm_text)
@@ -64,13 +79,30 @@ def scan(roots):
                 continue
             rep["with_cadence"] += 1
             routine = fm.get("routine")
-            if routine is None or str(routine).strip() == "":
+            has_routine = routine is not None and str(routine).strip() != ""
+            status = str(fm.get("status") or "").strip().lower()
+            if status in RETIRED_STATUSES:
+                if has_routine:
+                    # The mirror case (core/AGENTS.md: "name a neighbouring situation where
+                    # following this rule would be wrong"): a retired measure with no routine is
+                    # correct and must not be reported, but a retired measure that STILL has one
+                    # is the opposite fault — wasted work — and silencing the whole status would
+                    # silence this too.
+                    rep["retired_still_armed"].append(rel)
+                else:
+                    rep["out_of_scope_retired"] += 1
+                continue
+            if not has_routine:
                 rep["no_routine"].append(rel)
                 continue
             value = str(routine).strip()
             if looks_like_path(value) and not resolve(root, value):
                 rep["routine_names_nothing"].append(rel)
-        rep["unreadable"].extend(u["path"] for u in sink)
+        for u in sink:
+            rep["unreadable"].append(u["path"])
+        for s in skipped:
+            s["root"] = root
+            rep["skipped_dirs"].append(s)
     return rep
 
 
@@ -86,7 +118,7 @@ def main():
     except SystemExit as exc:          # iter_markdown refuses a missing or empty root: an instrument fault
         print(f"check-cadence: {exc}", file=sys.stderr)
         return 2
-    cats = ("no_routine", "routine_names_nothing")
+    cats = ("no_routine", "routine_names_nothing", "retired_still_armed")
     if a.write_baseline:
         if not a.baseline:
             print("check-cadence: --write-baseline needs --baseline", file=sys.stderr)
@@ -100,10 +132,22 @@ def main():
     failing = {c: [p for p in rep[c] if p not in set(base.get(c, []))] for c in cats}
     print(f"check-cadence — {len(rep['roots'])} root(s): {', '.join(rep['roots'])}")
     print(f"  checked {rep['checked']} frontmatter(s) · {rep['with_cadence']} name a cadence · "
-          f"{len(rep['unreadable'])} unreadable")
+          f"{len(rep['unreadable'])} unreadable · {rep['out_of_scope_retired']} out of scope (retired)")
     print(f"  baseline: {sum(len(v) for v in base.values())} entr(ies)"
           + (f" from {a.baseline}" if a.baseline else " (none)"))
-    for c, label in (("no_routine", "NO-ROUTINE"), ("routine_names_nothing", "ROUTINE-NAMES-NOTHING")):
+    if rep["skipped_dirs"]:
+        by_name = {}
+        for s in rep["skipped_dirs"]:
+            agg = by_name.setdefault(s["name"], {"instances": 0, "md_files": 0})
+            agg["instances"] += 1
+            agg["md_files"] += s["md_files"]
+        print("  SKIPPED directories (excluded by nature, not scanned):")
+        for name in sorted(by_name):
+            agg = by_name[name]
+            print(f"    {name:<16} {agg['instances']} instance(s), "
+                  f"{agg['md_files']} .md file(s) not scanned")
+    for c, label in (("no_routine", "NO-ROUTINE"), ("routine_names_nothing", "ROUTINE-NAMES-NOTHING"),
+                     ("retired_still_armed", "RETIRED-STILL-ARMED")):
         for p in failing[c]:
             print(f"  {label:<22} {p}")
     for p in rep["unreadable"]:

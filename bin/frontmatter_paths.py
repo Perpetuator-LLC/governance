@@ -29,7 +29,29 @@ EXTS = (".md", ".markdown", ".txt", ".csv", ".json", ".yaml", ".yml", ".pdf",
 
 FM_RE = re.compile(r"\A---\n(.*?)\n---\n", re.S)
 PROVENANCE = re.compile(r"^[a-z][a-z0-9+.-]*:(?=/(?!/)|~/)")
-SKIP_DIRS = {".git", ".trash", ".obsidian", "node_modules", "__pycache__", ".workspace"}
+# "worktrees" catches BOTH named forms a nested checkout takes here (`.claude/worktrees/<x>/` and a
+# bare `worktrees/`): SKIP_DIRS is matched by directory BASENAME at every depth of the walk, so one
+# entry excludes it wherever it sits (governance#456/#458). A nested checkout is the canonical tree's
+# own files, read a second or third time under a path that is routinely created and removed — it
+# inflates every count here (files_scanned, a check's "checked" line) in a way that moves for a
+# reason that has nothing to do with the vault, and a baseline keyed to its paths is dead the moment
+# the worktree is removed.
+SKIP_DIRS = {".git", ".trash", ".obsidian", "node_modules", "__pycache__", ".workspace", "worktrees"}
+
+
+def _count_markdown(root):
+    """How many .md files sit under `root` — a cheap count, never opened or parsed.
+
+    Used only to report what a SKIP_DIRS exclusion COST: an exclusion nobody can see
+    is the thing this module's own walk-defines-the-population lesson exists to prevent, so skipping
+    a directory silently is the same defect in miniature. Walk errors are swallowed here (best-effort
+    COUNT, not a correctness claim) — the main walk's own on_walk_error / unreadable handling is what
+    is accountable for correctness; this is reporting color.
+    """
+    n = 0
+    for _dirpath, _dirnames, filenames in os.walk(root, onerror=lambda e: None):
+        n += sum(1 for fn in filenames if fn.endswith(".md"))
+    return n
 
 
 def looks_like_path(value):
@@ -109,7 +131,7 @@ class UnreadableError(Exception):
     """A part of the vault could not be read. NEVER silently skipped."""
 
 
-def iter_markdown(root, unreadable=None):
+def iter_markdown(root, unreadable=None, skipped_dirs=None):
     """Yield (abs_path, frontmatter_text, body) for every .md carrying frontmatter.
 
     Raises on a missing root rather than yielding nothing — a routine that reads a dead path and
@@ -122,6 +144,10 @@ def iter_markdown(root, unreadable=None):
       * an unreadable ROOT raises;
       * an unreadable SUBTREE or FILE is appended to `unreadable` (caller-supplied list) and MUST be
         surfaced as a failure by the caller — never dropped.
+
+    `skipped_dirs`: when given, every directory this walk prunes via SKIP_DIRS
+    is appended as `{"dir": abs path, "name": basename, "md_files": count}` — the exclusion itself
+    made visible, and how many files it cost, rather than a silent, ever-shrinking denominator.
     """
     if not os.path.isdir(root):
         raise SystemExit("VAULT ROOT MISSING: %s\n"
@@ -138,7 +164,16 @@ def iter_markdown(root, unreadable=None):
 
     seen_any = False
     for dirpath, dirnames, filenames in os.walk(root, onerror=on_walk_error):
-        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+        kept = []
+        for d in dirnames:
+            if d in SKIP_DIRS:
+                if skipped_dirs is not None:
+                    full = os.path.join(dirpath, d)
+                    skipped_dirs.append({"dir": full, "name": d,
+                                         "md_files": _count_markdown(full)})
+            else:
+                kept.append(d)
+        dirnames[:] = kept
         for fn in filenames:
             if not fn.endswith(".md"):
                 continue
