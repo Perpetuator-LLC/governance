@@ -531,12 +531,20 @@ client ever asks for has to sit where an agent cannot override it: **perpetuator
 second session riding an already-open master alongside the first), never a *sequential* one. A master
 a `ControlPersist` duration keeps alive after its first session ends can still carry the **next**
 session, touch-free, for any process running as that user, entirely outside this hook's view (a plain
-`rsync`/`git`/an IaC playbook, none of which this hook sees). Closing the sequential ride needs
-**no persisting master for presence-gated hosts specifically** — `ControlMaster no`, or at least
-`ControlPersist no`, in the client config for those hosts — which is a human decision (it trades away
-a touch-free automation convenience) still pending on that same ticket, not yet applied everywhere.
-**"On every live host" is not yet true of either control.** Per-use presence on the key itself (a
-touch an agent cannot forge) still matters regardless of which of these gaps is open on a given host.
+`rsync`/`git`/an IaC playbook, none of which this hook sees). Closing the sequential ride needs BOTH
+sides, pending a human decision still open on that same ticket, not yet applied everywhere:
+- **Client:** `ControlMaster no` (or at least `ControlPersist no`) for presence-gated hosts, in the
+  owner-run tooling's own config — never an agent's command line, which this gate already restricts
+  to `ControlPath=none` and nothing else.
+- **Server:** sshd's own **`UnusedConnectionTimeout`** (OpenSSH ≥ 9.2) in a `Match` block for those
+  same hosts, closing a connection with no open channels regardless of what the client ever asks for
+  — whether a given target's sshd is new enough to support it is **not** checked by this gate.
+
+**`ControlMaster`/`ControlPersist` are CLIENT-only options** — `sshd_config(5)` defines neither
+keyword, so no server-side `Match` block can set them (cisa SEND-BACK c202331, correcting an earlier
+round's own wording that implied otherwise). **"On every live host" is not yet true of either side.**
+Per-use presence on the key itself (a touch an agent cannot forge) still matters regardless of which
+of these gaps is open on a given host.
 Everything below this line is defence in depth: it narrows the exposure window and catches the
 ordinary case at the client, but it is not, and is not claimed to be, the control that makes a reused
 master harmless.

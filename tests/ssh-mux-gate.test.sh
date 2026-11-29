@@ -19,11 +19,14 @@
 # agent's own command line can still override. `sshd MaxSessions 1` (perpetuator/mcp#2812, IaC, a
 # read-only `sshd -T` check) caps only CONCURRENT channels on one connection — it closes the PARALLEL
 # ride, never a SEQUENTIAL one: a master a ControlPersist duration keeps alive after its first session
-# ends can still carry the next session, touch-free, for any process running as that user. The durable
-# control, where an agent cannot override it, is a server-side Match block disabling a persisting
-# master for presence-gated hosts specifically (ControlMaster no / ControlPersist no there), plus
-# per-use presence on the key — pending a human decision on that same ticket, linked from the hook's
-# own header comment and core/domains/security.md (cisa's correction, c202111).
+# ends can still carry the next session, touch-free, for any process running as that user. Closing
+# THAT needs both sides, pending a human decision on the same ticket: the CLIENT's own `ControlMaster
+# no` in owner-run tooling (never an agent's own command line, which this hook already restricts to
+# `ControlPath=none`), and, server-side, sshd's own `UnusedConnectionTimeout` (OpenSSH >= 9.2; whether
+# a given target's sshd is new enough is NOT checked by this hook) in a `Match` block for presence-
+# gated hosts, closing an idle connection regardless of the client. `ControlMaster`/`ControlPersist`
+# are CLIENT-only options — `sshd_config(5)` has neither keyword, so no server-side `Match` block can
+# set them (cisa SEND-BACK c202331, correcting this file's own prior wording of exactly that claim).
 #
 # A DELIBERATE trade, not a defect: a command that merely MENTIONS "ssh" with no actual invocation
 # (`echo "use ssh -M"`, `git log --grep ssh`, `env | grep ssh`) is now also refused. coa withdrew r4's
