@@ -24,11 +24,15 @@ bad()  { echo "  ❌ $1"; fail=$((fail+1)); }
 check(){ if eval "$2"; then ok "$1"; else bad "$1"; fi; }
 gov()  { python3 "$GOV" "$@" >"$TMP/stdout" 2>"$TMP/stderr"; echo $?; }
 snap() {
+  # .git/ is excluded: scaffold's idempotence claim is about the TEMPLATE FILES (the "N ok, 0
+  # created" it prints), not about git-internal state. The pre-push hygiene hook it installs into
+  # .git/hooks/ (governance#266) is itself idempotent — a second install reports 'ok', unchanged —
+  # and is asserted directly where it matters, in tests/hygiene-check.test.sh.
   python3 - "$1" <<'PY'
 import hashlib, os, sys
 root = sys.argv[1]
 for d, dirs, files in os.walk(root):
-    dirs.sort()
+    dirs[:] = sorted(x for x in dirs if x != ".git")
     for n in sorted(files):
         p = os.path.join(d, n)
         st = os.stat(p)

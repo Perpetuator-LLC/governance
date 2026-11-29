@@ -76,6 +76,17 @@ jobs:
             *) exit 1 ;;
           esac
 
+      # HYGIENE REPORT (push to main only — a whole-repo count, not a per-PR one): branch, worktree
+      # and stale-branch budgets. Report only, never fails the build: the real gate
+      # is the pre-push hook every clone installs (bin/governance scaffold / hygiene-check
+      # --install-hook), and a CI runner's single ephemeral checkout is not the worktree count a
+      # budget here is meant to catch.
+      - name: Hygiene report (branch/worktree/stale budget)
+        if: github.event_name == 'push'
+        run: |
+          set -uo pipefail
+          bin/hygiene-check --repo . || true
+
       # ATTRIBUTION GATE (pull requests). Agents commit under the human's git identity, so the
       # trailers are the only record of which harness and model wrote a change and who asked for it.
       # A commit with ANY agent signal must carry all three; one with none is listed as unattributed
