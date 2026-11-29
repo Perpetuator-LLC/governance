@@ -244,6 +244,15 @@ check "the checker embeds no quoted dotted hostname" \
 # --- the gate: this tree, shape leg enforced (instance leg runs where the list lives) --
 rc="$(run --enforce)"
 check "THIS TREE: no shape findings (exit 0, or 3 = instance leg not checked here)" "[ '$rc' = '0' ] || [ '$rc' = '3' ]"
+
+# --- governance#299's own scope: a DIRECTORY argument is filtered to Markdown only (expand()'s own
+#     os.walk), so DEFAULT_PATHS never reaches bin/, lib/ or hooks/ scripts at all -- the exact gap
+#     that let 15 pre-existing ticket-ref/workflow-filename hits sit there unseen until a reviewer
+#     passed those paths as explicit FILES. Repeated here, every run, so it never regresses silently. ---
+SCRIPTS=$(cd "$ROOT" && git ls-files bin lib hooks | grep -v '\.md$')
+rc="$(cd "$ROOT" && run --enforce $SCRIPTS)"
+check "bin/, lib/ and hooks/ scripts (passed as explicit files, the only way a non-.md script is ever scanned): no shape findings" \
+  "[ '$rc' = '0' ] || [ '$rc' = '3' ]"
 [ "$rc" = '0' ] || [ "$rc" = '3' ] || sed 's/^/      /' "$TMP/out"
 
 echo

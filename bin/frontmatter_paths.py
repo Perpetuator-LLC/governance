@@ -31,7 +31,7 @@ FM_RE = re.compile(r"\A---\n(.*?)\n---\n", re.S)
 PROVENANCE = re.compile(r"^[a-z][a-z0-9+.-]*:(?=/(?!/)|~/)")
 # "worktrees" catches BOTH named forms a nested checkout takes here (`.claude/worktrees/<x>/` and a
 # bare `worktrees/`): SKIP_DIRS is matched by directory BASENAME at every depth of the walk, so one
-# entry excludes it wherever it sits (governance#456/#458). A nested checkout is the canonical tree's
+# entry excludes it wherever it sits. A nested checkout is the canonical tree's
 # own files, read a second or third time under a path that is routinely created and removed — it
 # inflates every count here (files_scanned, a check's "checked" line) in a way that moves for a
 # reason that has nothing to do with the vault, and a baseline keyed to its paths is dead the moment
