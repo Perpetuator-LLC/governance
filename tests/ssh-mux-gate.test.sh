@@ -16,15 +16,15 @@
 #
 # This hook is defence in depth, never the control (cisa c201620): OpenSSH gives command-line options
 # PRECEDENCE over ~/.ssh/config, so ControlMaster no / ControlPath none there is only a DEFAULT an
-# agent's own command line can still override. `sshd MaxSessions 1` (perpetuator/mcp#2812, IaC, a
-# read-only `sshd -T` check) caps only CONCURRENT channels on one connection — it closes the PARALLEL
+# agent's own command line can still override. `sshd MaxSessions 1` (an operator setting, applied as
+# IaC, checked read-only with `sshd -T`) caps only CONCURRENT channels on one connection — it closes the PARALLEL
 # ride, never a SEQUENTIAL one: a master a ControlPersist duration keeps alive after its first session
 # ends can still carry the next session, touch-free, for any process running as that user. Closing
 # THAT is the CLIENT's own `ControlMaster no` (or at least `ControlPersist no`) in owner-run tooling for
 # presence-gated hosts — never an agent's own command line, which this hook already restricts to
 # `ControlPath=none`. That setting alone is enough: with no persisting master configured there, nothing
-# exists for a later call to reuse. Pending a human decision on the same ticket, not yet applied
-# everywhere. sshd's own `UnusedConnectionTimeout` adds EXTRA defence on top, against a client that
+# exists for a later call to reuse. Pending an operator decision, not yet applied everywhere.
+# sshd's own `UnusedConnectionTimeout` adds EXTRA defence on top, against a client that
 # ignores that config — but it exists only on OpenSSH >= 9.2; on an older sshd the option is absent,
 # and the client setting above is the ONLY control. `ControlMaster`/`ControlPersist` are CLIENT-only
 # options — `sshd_config(5)` has neither keyword, so no server-side `Match` block can set them (cisa

@@ -152,17 +152,17 @@ fi
 # command line can still override; it prevents an accident, proves nothing on its own, and the mandatory
 # `-o ControlPath=none` above is what actually closes that gap FOR CALLS THIS HOOK ALLOWS THROUGH.
 #
-# cisa's own CORRECTION to c201620 (c202111, withdrawing an over-broad claim there): perpetuator/mcp#2812
-# sets `sshd_config` `MaxSessions 1` (IaC, applied by a human, checked read-only with `sshd -T`) — but
+# cisa's own CORRECTION to c201620 (c202111, withdrawing an over-broad claim there): an operator may
+# set `sshd_config` `MaxSessions 1` (IaC, applied by a human, checked read-only with `sshd -T`) — but
 # `MaxSessions` caps only CONCURRENT channels on one connection, not reuse across time. A master a
 # `ControlPersist` duration keeps alive after its first session ends can still carry the NEXT session,
 # touch-free, for any process running as that user — `MaxSessions 1` closes the PARALLEL ride only.
 # Closing the SEQUENTIAL ride is the CLIENT's own `ControlMaster no` (or at least `ControlPersist no`)
 # in the owner-run tooling for presence-gated hosts — never an agent's own command line, which this
 # hook already restricts to `ControlPath=none` and nothing else. That one setting, alone, is enough:
-# with no persisting master configured there, nothing exists for a later call to reuse. Pending a
-# human decision tracked on mcp#2812, not yet applied everywhere — "on every live host" is not yet
-# true of it. sshd's own `UnusedConnectionTimeout` is EXTRA defence on top, against a client that
+# with no persisting master configured there, nothing exists for a later call to reuse. Pending an
+# operator decision, not yet applied everywhere — "on every live host" is not yet true of it. sshd's
+# own `UnusedConnectionTimeout` is EXTRA defence on top, against a client that
 # ignores that config — but it exists only on OpenSSH >= 9.2; on an older
 # sshd the option is absent, and the client setting above is the ONLY control. `ControlMaster`/
 # `ControlPersist` THEMSELVES are CLIENT-only options — `sshd_config(5)` defines neither keyword, so no
@@ -299,7 +299,7 @@ def allowed_ssh_call(seg):
 try:
     cmd_toks = tokenize(cmd)
 except ValueError:
-    print("this shape needs Nik -- the command could not be parsed to verify it is safe")
+    print("this shape needs a human -- the command could not be parsed to verify it is safe")
     sys.exit(1)
 
 if not mentions_gated_family(cmd):
@@ -316,26 +316,26 @@ if not mentions_gated_family(cmd):
 # never tested for being "really" an expansion (e.g. inside single quotes) -- a false deny here is
 # acceptable, a bypass is not.
 if any(c in cmd for c in "`${}*?[]"):
-    print("this shape needs Nik")
+    print("this shape needs a human")
     sys.exit(1)
 
 segs = split_calls(cmd_toks)
 if segs is None:
-    print("this shape needs Nik")
+    print("this shape needs a human")
     sys.exit(1)
 
 for seg in segs:
     if not seg:
         continue
     if not allowed_ssh_call(seg):
-        print("this shape needs Nik")
+        print("this shape needs a human")
         sys.exit(1)
 
 sys.exit(0)
 PY
 )
     if [[ $? -ne 0 ]]; then
-      deny ssh-shape-not-allowed "this command mentions ssh/scp/sftp/rsync's remote-shell flag/GIT_SSH*/core.sshCommand ($ssh_shape_reason), and this gate allows only ssh [-o ControlPath=none] [-o <allowed opt>]... <host> [<remote command>] -- every other shape needs a human to run it. sshd MaxSessions 1 (perpetuator/mcp#2812) caps CONCURRENT sessions only, not a later reused one -- the control that closes reuse is the client's own ControlMaster no in owner-run tooling, pending that same ticket's owner decision; sshd's UnusedConnectionTimeout adds EXTRA defence on top, but only where the target runs OpenSSH >= 9.2 -- on an older sshd the client setting is the only control."
+      deny ssh-shape-not-allowed "this command mentions ssh/scp/sftp/rsync's remote-shell flag/GIT_SSH*/core.sshCommand ($ssh_shape_reason), and this gate allows only ssh [-o ControlPath=none] [-o <allowed opt>]... <host> [<remote command>] -- every other shape needs a human to run it. sshd MaxSessions 1 caps CONCURRENT sessions only, not a later reused one -- the control that closes reuse is the client's own ControlMaster no in owner-run tooling, pending an operator decision; sshd's UnusedConnectionTimeout adds EXTRA defence on top, but only where the target runs OpenSSH >= 9.2 -- on an older sshd the client setting is the only control."
     fi
   else
     # Without python3 there is no way to parse the command to confirm it matches the one allowed

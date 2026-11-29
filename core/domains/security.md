@@ -518,13 +518,14 @@ connection, with no new presence check: one touch then authorizes every later co
 same master, including a second push, or a command from a different agent session on the same
 account. **Multiplexing turns a presence gate into a time window.**
 
-**THE PRIMARY CONTROL IS SERVER-SIDE, NOT THIS RULE OR YOUR SSH CONFIG** (cisa's amendment to coa's
-r5 direction, governance PR #438, c201620). OpenSSH gives command-line options **precedence** over
-`~/.ssh/config`, so `ControlMaster no` / `ControlPath none` in that file — or anywhere a command's own
-`-o` sets them — is only a **default** an agent's own later command line can still override; it
-prevents an accident, and proves nothing on its own. The control that holds regardless of what any
-client ever asks for has to sit where an agent cannot override it: **perpetuator/mcp#2812** sets
-`sshd_config` `MaxSessions 1` (IaC, applied by a human, checked read-only with `sshd -T`).
+**THIS HOOK IS DEFENCE IN DEPTH, NOT THE CONTROL** (cisa's amendment to coa's r5 direction, governance
+PR #438, c201620). OpenSSH gives command-line options **precedence** over `~/.ssh/config`, so
+`ControlMaster no` / `ControlPath none` in that file — or anywhere a command's own `-o` sets them — is
+only a **default** an agent's own later command line can still override; it prevents an accident, and
+proves nothing on its own. The control that holds regardless of what any client ever asks for has to
+sit where an agent cannot override it: in the **client's own config for presence-gated hosts**, applied
+by a human, outside any agent's reach. An operator may also set `sshd_config` `MaxSessions 1` (IaC,
+checked read-only with `sshd -T`).
 
 **Correction (cisa c202111, withdrawing an over-broad claim her own c201620 made here):**
 `MaxSessions` caps only **concurrent** channels on one connection — it closes the *parallel* ride (a
@@ -535,8 +536,8 @@ session, touch-free, for any process running as that user, entirely outside this
 **client's** own `ControlMaster no` (or at least `ControlPersist no`) for presence-gated hosts, in the
 owner-run tooling's own config — never an agent's command line, which this gate already restricts to
 `ControlPath=none` and nothing else. **That one setting, alone, is enough:** with no persisting master
-configured there, nothing exists for a later call to reuse. Pending a human decision still open on
-perpetuator/mcp#2812, not yet applied everywhere.
+configured there, nothing exists for a later call to reuse. Pending an operator decision, not yet
+applied everywhere.
 
 sshd's own **`UnusedConnectionTimeout`** adds **EXTRA** defence on top, against a client that ignores
 that config — closing a connection with no open channels, in a `Match` block for those same hosts,
