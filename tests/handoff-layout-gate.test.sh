@@ -222,12 +222,18 @@ check "older 2-cell table plus a ► line also fails R6"         1 "R6" "$(print
 # governance#457: R6 catches every arrow a writer uses to restate the header; R2 treats placeholders as empty.
 check "one-row header plus a ▶ line restating it fails R6"     1 "R6" "$(printf '%s' "$GOOD_ONEROW" | sed 's/^\*\*Rotate the key\*\*$/▶ alice@workstation/')"
 check "one-row header plus a ➤ line restating it fails R6"     1 "R6" "$(printf '%s' "$GOOD_ONEROW" | sed 's/^\*\*Rotate the key\*\*$/➤ alice@workstation/')"
+for arrow in '▶️' '►️' '→' '👉'; do
+  check "one-row header plus a '$arrow' line restating it fails R6" 1 "R6" "$(printf '%s' "$GOOD_ONEROW" | sed "s|^\*\*Rotate the key\*\*\$|$arrow alice@workstation|")"
+done
+check "one-row header under a bold line naming user@host still passes" 0 "ok" "$(printf '%s' "$GOOD_ONEROW" | sed 's/^\*\*Rotate the key\*\*$/**Rotate the key on alice@workstation**/')"
 check "a lone ▶ user@host line (no table) still fails R1"      1 "R1" "$(printf '%s' "$GOOD" | sed 's/^► alice@workstation/▶ alice@workstation/')"
-for ph in '—' '-' 'n/a' 'N/A' 'none.' 'None' '(none)'; do
+for ph in '—' '-' 'n/a' 'N/A' 'none.' 'None' '(none)' 'no prompt' 'no prompts needed' 'None needed' '-none-' 'N / A' 'none — no sudo' 'no password' 'nope' '(n/a)'; do
   check "one-row header with 🔑 '$ph' fails R2 when the block prompts" 1 "R2" "$(printf '%s' "$GOOD_ONEROW" | sed "s|🔑 alice · password · workstation (sudo)|🔑 $ph|")"
 done
 check "one-row header with 🔑 'n/a' passes when the block does not prompt" 0 "ok" "$(printf '%s' "$GOOD_ONEROW" | sed 's/🔑 alice · password · workstation (sudo)/🔑 n\/a/; s/sudo .\/rotate.sh/.\/rotate.sh/')"
 check "a 🔑 cell that names a prompt containing 'none' still passes" 0 "ok" "$(printf '%s' "$GOOD_ONEROW" | sed 's/🔑 alice · password · workstation (sudo)/🔑 alice · password (none cached) · workstation (sudo)/')"
+check "a 🔑 cell whose owner is 'nora' still passes"         0 "ok" "$(printf '%s' "$GOOD_ONEROW" | sed 's/🔑 alice · password · workstation (sudo)/🔑 nora · sudo · workstation/')"
+check "a 🔑 cell whose owner is 'notary' still passes"       0 "ok" "$(printf '%s' "$GOOD_ONEROW" | sed 's/🔑 alice · password · workstation (sudo)/🔑 notary · sudo · workstation/')"
 
 # Stop-hook channel: a transcript whose last assistant text is the exhibit
 mk() { python3 - "$1" "$2" <<'PY'
