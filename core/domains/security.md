@@ -903,6 +903,35 @@ an unattended run cannot message other sessions, the hand-off is a paste-ready b
 final summary, addressed to the repo's worker thread, ordered, with each ticket's one-line "why this
 order".
 
+## A reviewing agent runs infrastructure tests in a disposable sandbox, never on a human's workstation
+
+**An agent that runs a repository's tests in order to review it runs any test that EXECUTES
+INFRASTRUCTURE TOOLING in a disposable sandbox — a container or throwaway VM — never on a human's
+workstation or a shared host.** That covers configuration management, mount/filesystem tools, service
+managers, and privilege escalation. A test's own stubs cover what its author thought of; anything they
+missed reaches the real host's system files, with the reviewing agent's identity attached to the
+change.
+
+**If no sandbox is available, the agent skips the run and says so in its verdict.** A skipped
+infrastructure test is a known, visible gap in the review. A run that silently touches the host
+instead is not a shortcut around that gap — it is the incident the gap was there to prevent.
+
+**Scope — where this does not apply.** Pure unit tests, linters, type checks, and read-only probes
+run fine on the host. The rule binds a test that *invokes* a host-mutating tool, even through a
+wrapper script the test itself calls — not every test a review happens to run.
+
+**The mirror case: a test that only READS system files can still raise an OS permission prompt**
+(macOS TCC and similar gates are the common shape). Treat any OS permission prompt an agent's own
+action raises as an incident to trace, never one to click through — the prompt is the operating
+system telling you this action already reached further than the review needed it to.
+
+**The neighbouring case this rule must still get right: CI.** A CI runner is a disposable sandbox by
+design, so running infrastructure tests there is the rule being *followed*, not broken — scoping the
+rule to "never on a host" without the word *disposable* would wrongly forbid the one place these
+tests are supposed to run. The exception inside the exception: a runner that is host-root on a shared
+production box is not disposable either, and the same test there mutates the shared box exactly as it
+would on a workstation.
+
 ## A ceiling is only as good as its WIDEST path — and the widest one carries METADATA
 
 **When you bound what untrusted data can return, the paths that leak are the ones carrying *metadata
