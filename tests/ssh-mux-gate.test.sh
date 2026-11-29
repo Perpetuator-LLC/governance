@@ -82,6 +82,12 @@ check_blocked 'ssh -o ControlPath=none -o ControlPersist=600 host' "ControlPersi
 check_blocked 'ssh -o ControlPath=none -o ConnectTimeout=abc host' "ConnectTimeout given a non-numeric value"
 check_blocked 'ssh -o ControlPath=none -o BatchMode=maybe host' "BatchMode given a value that is not yes/no"
 check_blocked 'ssh -o ControlPath=none -o StrictHostKeyChecking=never host' "StrictHostKeyChecking given a value off ssh's own list"
+check_blocked 'ssh -o ControlPath=none -o StrictHostKeyChecking=no host' \
+  "c202111 item 3: StrictHostKeyChecking=no turns OFF host-key verification entirely -- never allowed"
+check_blocked 'ssh -o ControlPath=none -o StrictHostKeyChecking=ask host' \
+  "c202111 item 3: StrictHostKeyChecking=ask is interactive -- never allowed"
+check_allowed 'ssh -o ControlPath=none -o StrictHostKeyChecking=yes host' \
+  "c202111 item 3 control: StrictHostKeyChecking=yes keeps verification on, still allowed"
 check_blocked 'ssh -o ControlPath=none -o ProxyCommand=evil host' "a -o KEY not on the allowlist at all"
 check_blocked 'ssh -o ControlPath=none -o Include=/tmp/x host' "-o Include, not on the allowlist"
 check_blocked 'ssh -o ControlPath=none -o ControlPath=none host' "the SAME key repeated, even with the same value (ambiguous, refused)"
@@ -176,6 +182,29 @@ done
 
 echo "── ssh-mux-gate: a command that could not be tokenised at all fails closed"
 check_blocked "ssh -o ControlPath=none host 'unterminated" "an unterminated quote: parse doubt, refused"
+
+echo "── ssh-mux-gate: r6 SEND-BACK (cisa c202111) -- the LOCAL shell expands an allowed-looking shape"
+echo "   before ssh (or this hook's own tokenizer) ever sees the result: backticks, \$(...), brace"
+echo "   expansion, a glob, and a bare/quoted variable reference all passed r5's own text checks while"
+echo "   the shell handed ssh something this grammar never saw at all. Each row below is cisa's own"
+echo "   measured bypass, refused now by one blanket character scan over the raw command text."
+check_blocked 'ssh -o ControlPath=none h echo `ssh -M -S /tmp/x other true`' \
+  "c202111: a backtick substitution runs locally before ssh ever starts"
+check_blocked 'ssh -o ControlPath=none h "echo $(ssh -M -S /tmp/x other true)"' \
+  "c202111: \$(...) inside double quotes runs locally"
+check_blocked 'ssh -o ControlPath=none h "$(ssh -M -S /tmp/x other true)"' \
+  "c202111: \$(...) as the whole quoted remote command, same bypass"
+check_blocked 'ssh -o ControlPath=none {h,-M,-S/tmp/x} true' \
+  "c202111: brace expansion turns one token into h, -M, -S/tmp/x -- opens a master (coa's own ssh -G evidence)"
+check_blocked 'ssh -o ControlPath=none [-]M h true' \
+  "c202111: a glob (a file named -M in cwd expands [-]M to -M)"
+check_blocked 'ssh -o ControlPath=none h $X true' \
+  "c202111: a bare \$VAR reference (X=-M expands to -M)"
+check_blocked 'ssh -o ControlPath=none h "$X" true' \
+  "c202111: the same \$VAR reference, quoted"
+# controls: the allowed shape, with none of these characters anywhere, is untouched
+check_allowed 'ssh -o ControlPath=none host' "c202111 control: the bare allowed shape, no expansion characters at all"
+check_allowed 'ssh -o ControlPath=none host ls -la' "c202111 control: the allowed shape with an ordinary remote command"
 
 echo "── control: without python3, every command mentioning the ssh family fails CLOSED — this gate"
 echo "   never evaluates what it checks, so there is no weaker fallback to run instead"

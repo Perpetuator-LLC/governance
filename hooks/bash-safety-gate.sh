@@ -150,11 +150,17 @@ fi
 # OpenSSH gives command-line options PRECEDENCE over `~/.ssh/config`, so `ControlMaster no` / `ControlPath
 # none` there — or anywhere this hook's own allowlist shape sets them — is only a DEFAULT an agent's own
 # command line can still override; it prevents an accident, proves nothing on its own, and the mandatory
-# `-o ControlPath=none` above is what actually closes that gap FOR CALLS THIS HOOK ALLOWS THROUGH. The
-# control that holds regardless of what any client ever asks for sits on the SERVER, where an agent
-# cannot override it: perpetuator/mcp#2812 sets `sshd_config` `MaxSessions 1` on every live host (IaC,
-# applied by a human, checked read-only with `sshd -T`), so a reused connection master carries no
-# second session — paired with per-use presence on the key itself (a touch an agent cannot forge).
+# `-o ControlPath=none` above is what actually closes that gap FOR CALLS THIS HOOK ALLOWS THROUGH.
+#
+# cisa's own CORRECTION to c201620 (c202111, withdrawing an over-broad claim there): perpetuator/mcp#2812
+# sets `sshd_config` `MaxSessions 1` (IaC, applied by a human, checked read-only with `sshd -T`) — but
+# `MaxSessions` caps only CONCURRENT channels on one connection, not reuse across time. A master a
+# `ControlPersist` duration keeps alive after its first session ends can still carry the NEXT session,
+# touch-free, for any process running as that user — `MaxSessions 1` closes the PARALLEL ride only.
+# Closing the SEQUENTIAL ride needs no-persisting-master client config (`ControlMaster no`, or at least
+# `ControlPersist no`) for presence-gated hosts specifically, which is pending a human decision tracked
+# on that same ticket, not yet applied everywhere — "on every live host" is not yet true of either
+# control. Per-use presence on the key itself (a touch an agent cannot forge) still matters regardless.
 #
 # Not closed by this, and not this gate's to close: `GIT_SSH=<wrapper>` (an external, unreadable
 # script); a Write/Edit to the user's own ssh config file (a human decision); scp/sftp/rsync -e/--rsh
@@ -234,7 +240,11 @@ def o_value_ok(key, val):
     if key == "batchmode":
         return val in ("yes", "no")
     if key == "stricthostkeychecking":
-        return val in ("yes", "no", "ask", "accept-new")
+        # cisa SEND-BACK c202111, item 3: her own c201620 example list was too loose here. "no" turns
+        # OFF host-key verification entirely, and "ask" is interactive (blocks a non-interactive call,
+        # or silently auto-answers under some callers) -- neither belongs on a SAFETY allowlist. Only
+        # the two values that keep verification on are allowed.
+        return val in ("yes", "accept-new")
     return False
 
 
@@ -286,6 +296,20 @@ except ValueError:
 
 if not mentions_gated_family(cmd):
     sys.exit(0)
+
+# cisa SEND-BACK c202111: the LOCAL shell expands backticks, $(...)/$VAR, {brace,expansion} and
+# *?[glob] BEFORE ssh (or this hook's own tokenizer) ever sees the result -- "the remote command after
+# the first word is inert" is true of ssh's OWN parsing, but not of the shell that builds the argv ssh
+# receives. `ssh -o ControlPath=none h "$(ssh -M ...)"` and `ssh -o ControlPath=none {h,-M,-S/tmp/x}
+# true` both passed this gate's own text-level checks while the shell handed ssh something this grammar
+# never saw at all. Scanned over the RAW command text, not per-token: a glob/variable/brace span can
+# sit inside what looks like a single argv word, and splitting first would miss exactly that. Simplest
+# correct rule, cisa's own choice: refuse on any of these characters ANYWHERE in an ssh-family command,
+# never tested for being "really" an expansion (e.g. inside single quotes) -- a false deny here is
+# acceptable, a bypass is not.
+if any(c in cmd for c in "`${}*?[]"):
+    print("this shape needs Nik")
+    sys.exit(1)
 
 segs = split_calls(cmd_toks)
 if segs is None:

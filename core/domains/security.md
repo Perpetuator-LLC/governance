@@ -524,11 +524,22 @@ r5 direction, governance PR #438, c201620). OpenSSH gives command-line options *
 `-o` sets them — is only a **default** an agent's own later command line can still override; it
 prevents an accident, and proves nothing on its own. The control that holds regardless of what any
 client ever asks for has to sit where an agent cannot override it: **perpetuator/mcp#2812** sets
-`sshd_config` `MaxSessions 1` on every live host the agents' keys can reach (IaC, applied by a human,
-checked read-only with `sshd -T`), so a reused connection master can carry no second session at all —
-paired with per-use presence on the key itself, a touch an agent cannot forge. Everything below this
-line is defence in depth: it narrows the exposure window and catches the ordinary case at the client,
-but it is not, and is not claimed to be, the control that makes a reused master harmless.
+`sshd_config` `MaxSessions 1` (IaC, applied by a human, checked read-only with `sshd -T`).
+
+**Correction (cisa c202111, withdrawing an over-broad claim her own c201620 made here):**
+`MaxSessions` caps only **concurrent** channels on one connection — it closes the *parallel* ride (a
+second session riding an already-open master alongside the first), never a *sequential* one. A master
+a `ControlPersist` duration keeps alive after its first session ends can still carry the **next**
+session, touch-free, for any process running as that user, entirely outside this hook's view (a plain
+`rsync`/`git`/an IaC playbook, none of which this hook sees). Closing the sequential ride needs
+**no persisting master for presence-gated hosts specifically** — `ControlMaster no`, or at least
+`ControlPersist no`, in the client config for those hosts — which is a human decision (it trades away
+a touch-free automation convenience) still pending on that same ticket, not yet applied everywhere.
+**"On every live host" is not yet true of either control.** Per-use presence on the key itself (a
+touch an agent cannot forge) still matters regardless of which of these gaps is open on a given host.
+Everything below this line is defence in depth: it narrows the exposure window and catches the
+ordinary case at the client, but it is not, and is not claimed to be, the control that makes a reused
+master harmless.
 
 **The floor hook is an ALLOWLIST that fails closed, not a denylist (coa DIRECTION c201616 / cisa's
 confirming ruling c201620).** Three denylist rounds each closed the forms the last verdict named and
@@ -562,6 +573,15 @@ separator other than a plain `&&`/`;` (a pipe, `||`, `&`, a subshell), scp/sftp/
 shape, because the hook does not try to parse them, locate ssh through them, or classify what they
 are. It only recognises the one exact grammar above. The hook never evaluates the command it checks —
 no subprocess, no `ssh -G` — the check is pure text.
+
+**The LOCAL shell expands an allowed-looking shape before this gate (or ssh) ever sees the result**
+(cisa SEND-BACK c202111): a backtick or `$(...)` substitution, `{brace,expansion}`, a `*?[glob]`, and
+a bare or quoted `$VARIABLE` reference are all resolved by the shell that builds the argv ssh receives
+— `ssh -o ControlPath=none h "$(ssh -M …)"` and `ssh -o ControlPath=none {h,-M,-S/tmp/x} true` both
+passed the text checks above while the shell hands ssh something this grammar never saw at all. Any
+of `` ` $ { } * ? [ ] `` appearing ANYWHERE in a command this gate recognises as ssh-family is refused
+on sight, before any further parsing — never tested for being "really" an expansion (inside a single
+quote, say): a false deny here is acceptable, a bypass is not.
 
 **A deliberate trade, not a defect:** a command that merely mentions the word "ssh" with no actual
 invocation (`echo "use ssh -M"`, `git log --grep ssh`, `env | grep ssh`) is now also refused. coa
