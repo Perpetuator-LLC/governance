@@ -414,6 +414,46 @@ lineC="$(core_line "$R2")"
 check "a core clone OUTSIDE \$HOME (a shared, non-home clone): the absolute path is kept, since none is derivable" \
   "[ \"\$lineC\" = \"- core: \\\`$TMP/shared-core-371\\\`\" ]"
 
+# --- coa c201158 item 1 (M1 survives 69/69 without this): a SIBLING path that merely SHARES $HA's
+#     string prefix is not "under" it -- the `+ os.sep` boundary is what tells "$HA/x" (really under)
+#     from "${HA}x" (a different directory that happens to start with the same characters) apart.
+HASIB="${HA}-sibling"; mkdir -p "$HASIB/projects/governance/core"
+put "$HASIB/projects/governance/core/AGENTS.md" "# core rules"
+set_core "$HA/.governance/manifest.json" "$HASIB/projects/governance"
+rc="$(gov reconcile --home "$HA")"
+check "sibling-prefix fixture: reconcile exits 0" "[ '$rc' = '0' ]"
+lineSib="$(core_line "$R2")"
+check "a core path sharing \$HA's STRING prefix but NOT actually under it keeps the absolute path (M1's boundary)" \
+  "[ \"\$lineSib\" = \"- core: \\\`$HASIB/projects/governance\\\`\" ]"
+
+# --- coa c201158 item 2 (M2/M3 survive except by an ACCIDENTAL macOS /var->/private/var symlink in
+#     $TMP itself -- this fixture's OWN symlink makes the guard testable on any OS, Linux CI included).
+#     --home AND the manifest's core are both given THROUGH the same link, so dropping EITHER
+#     realpath() call (home's, M2; or core's, M3) leaves one side resolved and the other not, and the
+#     string comparison between them fails.
+REALHOME371="$TMP/real-home-371"; mkdir -p "$REALHOME371/.claude"
+put "$REALHOME371/projects/governance/core/AGENTS.md" "# core rules"
+LINKHOME371="$TMP/home-link-371"
+ln -s "$REALHOME371" "$LINKHOME371"
+rc="$(gov discover --root "$R2" --home "$LINKHOME371" --write)"
+check "symlinked-\$HOME fixture: discover --write exits 0" "[ '$rc' = '0' ]"
+set_core "$LINKHOME371/.governance/manifest.json" "$LINKHOME371/projects/governance"
+rc="$(gov reconcile --home "$LINKHOME371")"
+check "reconcile through a symlinked --home (core given through the SAME link) exits 0" "[ '$rc' = '0' ]"
+lineLink="$(core_line "$R2")"
+check "--home AND core both given through a symlink still render ~/projects/governance (M2/M3's realpath calls)" \
+  "[ \"\$lineLink\" = '- core: \`~/projects/governance\`' ]"
+
+# --- coa c201158 item 3: the core line must not depend on the CALLER's cwd -- re-run machine A's
+#     fixture from cwd=/ instead of wherever this suite happens to run from. (HA's manifest was
+#     repointed at the sibling fixture above; restore it to HA's own core first.)
+set_core "$HA/.governance/manifest.json" "$HA/projects/governance"
+rc="$(cd / && gov reconcile --home "$HA")"
+check "reconcile run from cwd=/ exits 0" "[ '$rc' = '0' ]"
+lineCwd="$(core_line "$R2")"
+check "reconcile from a DIFFERENT cwd (/) still renders ~/projects/governance, not a cwd-relative guess" \
+  "[ \"\$lineCwd\" = '- core: \`~/projects/governance\`' ]"
+
 echo
 echo "  $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
