@@ -362,5 +362,58 @@ rm "$G/vault/.governance/new-rule.md"; git -C "$G/vault" checkout -q -- "$SK"
 # Outside git entirely: never refused, and says it was not checked (the fixture above already shows it).
 
 echo
+echo "governance#371 — the core path in GOVERNANCE.md is HOME-RELATIVE, not machine-absolute"
+# Two machines sharing ONE vault through git, each with its OWN home and its OWN core clone living
+# under that home (the real-world shape the bug report measured): machine A's render must not look
+# like a change to machine B, and vice versa — the shared file holds no machine's home path at all.
+R2="$TMP/r371"; mkdir -p "$R2/vault/.obsidian" "$R2/vault/.governance"
+put "$R2/vault/.governance/AGENTS.md" "# adapter rules"
+HA="$TMP/home-a371"; HB="$TMP/home-b371"
+mkdir -p "$HA/.claude" "$HB/.claude"
+put "$HA/projects/governance/core/AGENTS.md" "# core rules"
+put "$HB/projects/governance/core/AGENTS.md" "# core rules"
+set_core() {  # set_core <manifest.json> <core-path>
+  python3 - "$1" "$2" <<'PY'
+import json, sys
+p, core = sys.argv[1], sys.argv[2]
+m = json.load(open(p)); m["core"] = core
+json.dump(m, open(p, "w"), indent=2)
+PY
+}
+core_line() { command grep -oE '^- core: `[^`]*`' "$1/vault/GOVERNANCE.md"; }
+
+rc="$(gov discover --root "$R2" --home "$HA" --write)"
+check "two-home fixture: discover --write for machine A exits 0" "[ '$rc' = '0' ]"
+set_core "$HA/.governance/manifest.json" "$HA/projects/governance"
+rc="$(gov reconcile --home "$HA")"
+check "machine A's reconcile exits 0" "[ '$rc' = '0' ]"
+lineA="$(core_line "$R2")"
+check "machine A's GOVERNANCE.md names the core as ~/projects/governance, never machine A's absolute home" \
+  "[ \"\$lineA\" = '- core: \`~/projects/governance\`' ]"
+
+before_hash="$(sha256sum "$R2/vault/GOVERNANCE.md" | cut -d' ' -f1)"
+rc="$(gov discover --root "$R2" --home "$HB" --write)"
+check "two-home fixture: discover --write for machine B exits 0" "[ '$rc' = '0' ]"
+set_core "$HB/.governance/manifest.json" "$HB/projects/governance"
+rc="$(gov reconcile --home "$HB")"
+check "machine B's reconcile exits 0" "[ '$rc' = '0' ]"
+after_hash="$(sha256sum "$R2/vault/GOVERNANCE.md" | cut -d' ' -f1)"
+check "machine B's render, under a DIFFERENT home, leaves GOVERNANCE.md byte-IDENTICAL to machine A's (the governance#371 fix)" \
+  "[ \"$before_hash\" = \"$after_hash\" ]"
+check "…reconcile reports this vault's GOVERNANCE.md as ok (no rewrite), not fixed, on machine B" \
+  "command grep -q 'ok .*vault/GOVERNANCE.md' '$TMP/stdout'"
+lineB="$(core_line "$R2")"
+check "…and the core line reads the SAME ~/projects/governance text as machine A's, never machine B's absolute home" \
+  "[ \"\$lineB\" = '- core: \`~/projects/governance\`' ]"
+
+HC="$TMP/home-c371"; mkdir -p "$HC/.claude"   # no projects/governance under this one
+rc="$(gov discover --root "$R2" --home "$HC" --write)"
+set_core "$HC/.governance/manifest.json" "$TMP/shared-core-371"   # outside every fake $HOME
+rc="$(gov reconcile --home "$HC")"
+lineC="$(core_line "$R2")"
+check "a core clone OUTSIDE \$HOME (a shared, non-home clone): the absolute path is kept, since none is derivable" \
+  "[ \"\$lineC\" = \"- core: \\\`$TMP/shared-core-371\\\`\" ]"
+
+echo
 echo "  $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
