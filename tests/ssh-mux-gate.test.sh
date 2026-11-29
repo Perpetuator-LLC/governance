@@ -229,6 +229,51 @@ check_allowed 'ssh -S none host' \
   "coa c189310 non-blocking: -S none explicitly turns reuse OFF, the command-line mirror of ControlPath=none"
 check_allowed 'ssh -S NONE host' "control: -S none matched case-insensitively, the same as every -o value here"
 
+echo "── ssh-mux-gate: options scanned AFTER the destination too (coa DIRECTION c201426 item 1 / D1 --"
+echo "   ssh itself restarts getopt past the host; a flag placed there is still ssh's OWN option, up to"
+echo "   the first non-option word that follows it, which starts the remote command instead)"
+check_blocked 'ssh -o ControlPath=none host -M -S /x' \
+  "D1: -M/-S placed AFTER the destination are still ssh's own flags, not the remote command"
+check_blocked 'ssh host -F /tmp/whatever' "D1: -F placed AFTER the destination is denied the same as before it"
+check_blocked 'ssh host -S /tmp/sock' "D1: a bare -S (no -O exit) placed after the destination still reuses a master"
+check_allowed 'ssh -o ControlPath=none host ls -M' \
+  "D1 control: -M that is part of the REMOTE COMMAND (after a non-option word) is never ssh's own flag"
+check_allowed 'ssh -o ControlPath=none host ls -S /x' \
+  "D1 control: likewise for -S inside the remote command"
+
+echo "── ssh-mux-gate: ssh/scp/sftp found by what they resolve to, through a wrapper, a subshell, a"
+echo "   leading VAR=value, an absolute path, rsync -e, or a bash/sh -c string (coa DIRECTION c201426"
+echo "   item 2 / D2 -- every one of these used to pass this gate outright)"
+check_blocked 'command ssh -M host' "D2: ssh named through the \`command\` builtin wrapper"
+check_blocked 'env ssh -M host' "D2: ssh named through \`env\`"
+check_blocked 'nohup ssh -fNM host' "D2: ssh named through \`nohup\`, bundled flags too"
+check_blocked 'sudo ssh -M host' "D2: ssh named through \`sudo\`"
+check_blocked '/usr/bin/ssh -M host' "D2: ssh named by an absolute path"
+check_blocked '(ssh -M host)' "D2: ssh inside a subshell"
+check_blocked 'FOO=1 ssh -M host' "D2: ssh behind a leading VAR=value prefix"
+check_blocked 'rsync -e "ssh -M" a host:b' "D2: ssh embedded in rsync -e's value"
+check_blocked 'scp -o ControlMaster=yes -o ControlPath=/x f host:' "D2: scp shares ssh's -o/-F grammar directly"
+check_blocked 'sftp -F /tmp/whatever host:' "D2: sftp's own -F is denied the same as ssh's"
+check_blocked 'bash -c "ssh -M host"' "D2: ssh embedded in a bash -c string"
+check_blocked "git -c core.sshCommand='ssh -M host' push" "D2 control: core.sshCommand keeps working now that locate() backs it"
+check_allowed 'git log --grep ssh' "D2 control: the bare WORD ssh with no wrapper prefix at all stays allowed"
+check_allowed 'echo "use ssh -M"' "D2 control: ssh -M inside an unrelated string argument stays allowed"
+
+echo "── ssh-mux-gate: D4 -- two guards coa's mutant table found with no KAT of their own"
+check_blocked_env "GIT_SSH_COMMAND='ssh -o ControlPath=/x' git push" \
+  "D4(a): a no-target embedded ControlPath override is caught by the direct -o text check alone (no ssh -G to run)" \
+  "FAKESSH_MARKER=$TMP/d4a-marker"
+NOSSH="$TMP/nossh"; mkdir -p "$NOSSH"
+cat > "$NOSSH/ssh" <<'FAKE'
+#!/usr/bin/env bash
+exit 1
+FAKE
+chmod +x "$NOSSH/ssh"
+run 'ssh host' "$NOSSH:$PATH"; rc=$?
+[[ "$rc" == "2" ]] && grep -q '^BLOCKED' "$TMP/err" \
+  && pass "D4(b): \`ssh -G\` exiting non-zero is refused, not treated as an empty (all-default) config" \
+  || fail "D4(b): a failing ssh -G was not blocked (rc=$rc) — $(cat "$TMP/err")"
+
 echo "── control: without python3, EVERY ssh invocation this gate recognises fails CLOSED now — not"
 echo "   only a mux-shaped one — because item 1 means even a PLAIN call needs ssh -G to verify, and"
 echo "   that needs python3. (This still needs jq to parse the hook's OWN input once python3 is gone.)"

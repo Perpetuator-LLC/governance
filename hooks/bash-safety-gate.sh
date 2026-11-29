@@ -110,8 +110,16 @@ fi
 # every process running as this user reaches the host over the already-authenticated connection, with
 # no new presence check — one touch on a presence-gated key (a hardware or secure-enclave key) then
 # authorizes every later command that rides the same master, including one from a different session on
-# the same account. Checked wherever ssh is invoked, including through git's own wrapper
-# (GIT_SSH_COMMAND, `-c core.sshCommand=`, a committed `core.sshCommand`).
+# the same account. Checked wherever ssh is invoked, not only a bare `ssh` word in command position:
+# through git's own wrapper (GIT_SSH_COMMAND, `-c core.sshCommand=`), through scp/sftp (the same -o/-F
+# grammar), through `rsync -e`/a `bash|sh -c` string, and through ssh/scp/sftp named by absolute path,
+# a subshell, a leading `VAR=value`, or a command/env/nohup/time/sudo wrapper in front of it.
+#
+# coa DIRECTION on PR #438 (c201426, item 1): ssh's own getopt restarts scanning AFTER the destination
+# word (ssh.c's own re-entry) — a flag placed past the host is still ssh's OWN option, not the remote
+# command, until the first non-option word that follows it. `ssh -o ControlPath=none host -M -S /x`
+# used to pass this gate because parsing stopped at the destination; it now keeps scanning and catches
+# the `-M`/`-S`/`-F` that follow.
 #
 # cisa SEND-BACK on PR #438 (c189241): a PLAIN ssh/git call is only safe if NOTHING already makes it
 # multiplex — a user-level `Host *` block with `ControlMaster auto` turns every allowed plain call into
@@ -129,17 +137,25 @@ fi
 #   - `GIT_SSH=<wrapper>` (an external, unreadable script) and a Write/Edit to the user's own ssh
 #     config file. The user's OWN `~/.ssh/config` `Match exec` also runs at hook time on any real ssh
 #     call regardless -- a file the user wrote, not one this command line supplied, and not this gap.
+#   - a `core.sshCommand` ALREADY COMMITTED to the repo's config (coa DIRECTION c201426, item 3): the
+#     write that set it is a separate command, evaluated on its own terms when it ran; a later bare
+#     `git push` never re-spells it on the command line this gate reads.
 #   - a bare `git push`/`pull`/`fetch`/`clone` with NO ssh override at all: resolving its real target
 #     needs the repo's OWN remote configuration, which this gate does not read. Only an EXPLICIT ssh
-#     invocation — bare `ssh`, or one embedded in GIT_SSH_COMMAND/core.sshCommand — is evaluated.
+#     invocation — bare `ssh`, or one embedded in GIT_SSH_COMMAND/-c core.sshCommand=/rsync -e/a
+#     bash|sh -c string — is evaluated.
 #
 # Cheap gate first: a command naming none of these is not an ssh invocation in any form this check
 # recognises, so an unrelated command never reaches the subprocess call below.
-SSH_INVOKE_HINT='(^|[[:space:];&|])ssh([[:space:]]|$)|GIT_SSH_COMMAND=|core\.sshcommand'
+# coa DIRECTION on PR #438 (c201426, item 2): the old hint required ssh to sit after whitespace/start/
+# ;/&/| — missing an absolute path (`/usr/bin/ssh`) or a subshell (`(ssh ...)`), where the character
+# right before "ssh" is `/` or `(`, neither in that class. Widened to "not an identifier character",
+# which also catches scp/sftp/rsync named directly.
+SSH_INVOKE_HINT='(^|[^A-Za-z0-9_])(ssh|scp|sftp|rsync)([^A-Za-z0-9_]|$)|GIT_SSH_COMMAND=|core\.sshcommand'
 if printf '%s' "$cmd" | tr '\n\r' '  ' | grep -qiE "$SSH_INVOKE_HINT"; then
   if command -v python3 >/dev/null 2>&1; then
     ssh_mux_reason=$(python3 - "$cmd" <<'PY'
-import re, shlex, subprocess, sys
+import os, re, shlex, subprocess, sys
 
 cmd = sys.argv[1]
 
@@ -150,6 +166,10 @@ cmd = sys.argv[1]
 BOOL_FLAGS = set("46AaCfGgKkMNnqsTtVvXxYy")
 ARG_FLAGS = set("BbcDEeFIiJLlmOopQRSWw")
 SEP = {"&&", "||", ";", "|", "&", "|&", "\n"}
+# coa DIRECTION c201426 item 2: ssh/scp/sftp named through a wrapper, a subshell, or a leading
+# VAR=value, found by what it resolves to rather than only a bare first word in command position.
+WRAPPERS = {"command", "env", "exec", "nohup", "time", "sudo", "nice", "stdbuf", "xargs"}
+VARASSIGN = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*=')
 
 
 def tokenize(text):
@@ -173,7 +193,15 @@ def segments(toks):
 
 
 def parse_ssh_opts(argv):
-    """argv: tokens AFTER the leading 'ssh'. -> (bool flags seen, {arg-flag: [values]}, target|None)."""
+    """argv: tokens AFTER the leading 'ssh'. -> (bool flags seen, {arg-flag: [values]}, target|None).
+
+    coa DIRECTION c201426 item 1: ssh itself restarts option parsing AFTER the destination (ssh.c's
+    own re-entry into getopt) — a flag placed past the host is still ssh's OWN option, not the start
+    of the remote command, until the first non-option WORD that follows the destination. This used to
+    `break` the instant `target` was set, so `ssh -o ControlPath=none host -M -S /x` read only the
+    leading `-o` and missed the `-M`/`-S` that followed the host entirely. It now keeps scanning past
+    the destination and stops only at the first token after it that is not itself an option.
+    """
     bools, args, i, target = set(), {}, 0, None
     while i < len(argv):
         tok = argv[i]
@@ -199,9 +227,11 @@ def parse_ssh_opts(argv):
                 break  # an unrecognised flag char: stop scanning this token, best effort
             i += 1
             continue
-        target = tok
-        i += 1
-        break
+        if target is None:
+            target = tok
+            i += 1
+            continue
+        break  # the first non-option word AFTER the destination starts the remote command
     return bools, args, target
 
 
@@ -289,13 +319,68 @@ def ssh_invocation_mux(argv, label):
     return None
 
 
-def embedded_ssh_argv(value):
-    """value: a shell command STRING (from GIT_SSH_COMMAND, or -c core.sshCommand=). -> argv or None."""
+def scp_sftp_mux(argv, label):
+    """argv includes the leading 'scp'/'sftp'. scp(1)/sftp(1) share ssh's -F/-o grammar for the
+    connection itself (ssh_config(5) applies to both the same way) — coa DIRECTION c201426 item 2.
+    There is no `scp -G`/`sftp -G`, so only the direct -F deny and the literal -o text checks apply;
+    the EFFECTIVE-config check above is ssh-only."""
+    _bools, args, _target = parse_ssh_opts(argv[1:])
+    if args.get("F"):
+        return f"{label}: -F <config file> cannot be safely evaluated (its Match exec blocks would run inside this hook)"
+    if any(v in ("yes", "auto", "ask", "autoask", "true") for v in opt_text_values(args, "ControlMaster")):
+        return f"{label}: -o ControlMaster is set to open a master"
+    if any(v != "none" for v in opt_text_values(args, "ControlPath")):
+        return f"{label}: -o ControlPath is set to keep a master open"
+    if any(v not in ("no", "false") for v in opt_text_values(args, "ControlPersist")):
+        return f"{label}: -o ControlPersist is set to keep a master open"
+    return None
+
+
+def locate(seg):
+    """seg: one command segment's tokens. -> (kind, argv, ambiguous).
+
+    coa DIRECTION c201426 item 2: find ssh/scp/sftp BY WHAT IT RESOLVES TO, not only as a segment's
+    bare first word — behind a leading VAR=value, a wrapper word (command/env/exec/nohup/time/sudo/
+    nice/stdbuf/xargs), an opening `(`/`{`, or given as an absolute path (basename match). `ambiguous`
+    is True only when at least one such prefix was consumed and nothing usable followed it — a
+    genuinely truncated, suspicious shape. An ORDINARY command with NO recognised prefix at all
+    (`git log --grep ssh`, `echo "use ssh -M"`) is never ambiguous: it is simply not ssh.
+    """
+    i, saw_prefix = 0, False
+    while i < len(seg):
+        tok = seg[i]
+        if VARASSIGN.match(tok):
+            saw_prefix = True
+            i += 1
+            continue
+        if tok in ("(", "{"):
+            saw_prefix = True
+            i += 1
+            continue
+        if tok in WRAPPERS:
+            saw_prefix = True
+            i += 1
+            continue
+        break
+    if i >= len(seg):
+        return None, None, saw_prefix
+    base = os.path.basename(seg[i])
+    if base == "ssh":
+        return "ssh", seg[i:], False
+    if base in ("scp", "sftp"):
+        return "scp_sftp", seg[i:], False
+    return None, None, False
+
+
+def embedded(value):
+    """value: a shell command STRING (GIT_SSH_COMMAND=, -c core.sshCommand=, rsync -e, bash/sh -c).
+    -> (kind, argv) located the SAME way a bare segment is."""
     try:
         toks = tokenize(value)
     except ValueError:
-        return None
-    return toks if toks and toks[0] == "ssh" else None
+        return None, None
+    kind, argv, _ambiguous = locate(toks)
+    return kind, argv
 
 
 try:
@@ -305,25 +390,70 @@ except ValueError:
     sys.exit(1)
 
 reason = None
+located_any = False
+unsure = False
 for seg in segments(cmd_toks):
     if not seg:
         continue
-    if seg[0] == "ssh":
-        reason = ssh_invocation_mux(seg, "ssh")
+    kind, argv, ambiguous = locate(seg)
+    if kind == "ssh":
+        located_any = True
+        reason = ssh_invocation_mux(argv, "ssh")
+    elif kind == "scp_sftp":
+        located_any = True
+        reason = scp_sftp_mux(argv, os.path.basename(argv[0]))
     else:
+        if ambiguous:
+            unsure = True
+        # Embedded forms this SAME segment may carry regardless of what its own command resolves to:
+        # GIT_SSH_COMMAND=, `-c core.sshCommand=` (git only), `rsync -e <value>`, `bash|sh|zsh|dash -c
+        # <value>`. Identified by the segment's own literal first word — these four forms are spelled
+        # exactly this way or not at all; a wrapper in front of THEM is out of this direction's scope.
+        base0 = os.path.basename(seg[0]) if seg else ""
         for i, t in enumerate(seg):
             if t.startswith("GIT_SSH_COMMAND="):
-                argv = embedded_ssh_argv(t[len("GIT_SSH_COMMAND="):])
-                if argv:
-                    reason = ssh_invocation_mux(argv, "GIT_SSH_COMMAND")
+                k, eargv = embedded(t[len("GIT_SSH_COMMAND="):])
+                if k == "ssh":
+                    located_any = True
+                    reason = ssh_invocation_mux(eargv, "GIT_SSH_COMMAND")
+                elif k == "scp_sftp":
+                    located_any = True
+                    reason = scp_sftp_mux(eargv, "GIT_SSH_COMMAND")
                 break
-            if t == "-c" and i + 1 < len(seg) and seg[i + 1].lower().startswith("core.sshcommand="):
-                argv = embedded_ssh_argv(seg[i + 1].split("=", 1)[1])
-                if argv:
-                    reason = ssh_invocation_mux(argv, "core.sshCommand")
+            if t == "-c" and i + 1 < len(seg) and base0 == "git" and seg[i + 1].lower().startswith("core.sshcommand="):
+                k, eargv = embedded(seg[i + 1].split("=", 1)[1])
+                if k == "ssh":
+                    located_any = True
+                    reason = ssh_invocation_mux(eargv, "core.sshCommand")
+                elif k == "scp_sftp":
+                    located_any = True
+                    reason = scp_sftp_mux(eargv, "core.sshCommand")
+                break
+            if t == "-e" and i + 1 < len(seg) and base0 == "rsync":
+                k, eargv = embedded(seg[i + 1])
+                if k == "ssh":
+                    located_any = True
+                    reason = ssh_invocation_mux(eargv, "rsync -e")
+                break
+            if t == "-c" and i + 1 < len(seg) and base0 in ("bash", "sh", "zsh", "dash"):
+                k, eargv = embedded(seg[i + 1])
+                if k == "ssh":
+                    located_any = True
+                    reason = ssh_invocation_mux(eargv, f"{base0} -c")
+                elif k == "scp_sftp":
+                    located_any = True
+                    reason = scp_sftp_mux(eargv, f"{base0} -c")
                 break
     if reason:
         break
+
+# coa DIRECTION c201426 item 2: "if the hint matches and no ssh/scp/sftp argv can be located, deny" —
+# scoped to segments that showed a genuine ssh-shaped SIGNAL (a wrapper/VAR=/paren prefix with nothing
+# resolvable behind it), never to a segment the cheap hint merely glanced past. `git log --grep ssh`
+# and `echo "use ssh -M"` carry the bare WORD "ssh" with no such prefix at all (locate() never even
+# sets `saw_prefix`, since it breaks on the very first token), and stay allowed.
+if not reason and not located_any and unsure:
+    reason = "an ssh-shaped command (behind a wrapper this gate recognises) could not be fully parsed -- rewrite as a plain ssh/scp/sftp call"
 
 if reason:
     print(reason)

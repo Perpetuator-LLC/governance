@@ -525,8 +525,15 @@ anything but `none`; `ControlPersist` set to anything but `no`/`false`), and reu
 (`ssh -S <path>`, unless paired with `-O exit` **on that same ssh call** — a close on one invocation
 never exempts a different one later in the command, or text inside a quoted remote command). Checked
 wherever ssh is invoked, not only a bare `ssh` call: `-o` flags (`-o "Key value"` and `-o
-Key=value` both), `GIT_SSH_COMMAND`, `git -c core.sshCommand=`, and a committed `core.sshCommand` all
-launch the same binary with the same risk.
+Key=value` both), `GIT_SSH_COMMAND`, `git -c core.sshCommand=`, `scp`/`sftp` (the same `-o`/`-F`
+grammar), an `rsync -e`, a `bash`/`sh -c` string, and ssh named through `command`/`env`/`nohup`/
+`time`/`sudo`, a subshell, an absolute path, or a leading `VAR=value` all launch the same binary
+with the same risk — found by what it resolves to, never only by its position in the line.
+
+ssh itself restarts option parsing **after** the destination word (its own getopt shape): a flag
+placed past the host is still ssh's own option, not part of the remote command, up to the first
+non-option word that follows it. The check reads the command line the same way, so `ssh host -M`
+is caught as opening a master even though `-M` never appears before the destination.
 
 ⚠️ **A plain, flagless `ssh`/`git` call is safe only if NOTHING already makes it multiplex — the
 command line is never the only source of truth.** A user-level `Host *` block setting `ControlMaster
@@ -554,11 +561,14 @@ is refused on that basis — `-M` and `-O` stay the command line's own, separate
   before that call is ever approved. The user's OWN `~/.ssh/config` is not this gap: it runs at hook
   time on any real ssh call regardless, and is a file the user wrote, not one the command supplied.
 - **Not closed by this, and not this gate's to close:** a `GIT_SSH=<wrapper>` (an external, unreadable
-  script), and a Write/Edit to the user's own ssh config file — **changing that file is the human's
-  decision, not an agent floor's.** A bare `git push`/`pull`/`fetch`/`clone` with no ssh override at
-  all is also not evaluated: resolving its real target needs the repo's own remote configuration,
-  which this check does not read. Only an explicit ssh invocation — bare `ssh`, or one embedded in
-  `GIT_SSH_COMMAND`/`core.sshCommand` — is evaluated.
+  script), a **`core.sshCommand` already committed to the repo's config** (the write that set it is a
+  separate command, evaluated on its own terms; a later bare `git push` never re-spells it on the
+  command line this check reads), and a Write/Edit to the user's own ssh config file — **changing
+  that file is the human's decision, not an agent floor's.** A bare `git push`/`pull`/`fetch`/`clone`
+  with no ssh override at all is also not evaluated: resolving its real target needs the repo's own
+  remote configuration, which this check does not read. Only an explicit ssh invocation — bare `ssh`,
+  or one embedded in `GIT_SSH_COMMAND`/`-c core.sshCommand=`/`rsync -e`/a `bash`/`sh -c` string — is
+  evaluated.
 
 **Enforced by the floor, not prose:** `hooks/bash-safety-gate.sh` refuses the command before it runs,
 on the input channel the harness actually uses, with the refusal reaching the model; every shape
