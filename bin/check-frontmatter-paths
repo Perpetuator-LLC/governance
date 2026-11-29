@@ -52,12 +52,13 @@ except ImportError:
 def scan(roots, baseline, aliases=None):
     report = {"roots": [], "resolved": 0, "cross_vault": [], "baselined": 0, "failing": [],
               "unparseable": [], "unreadable": [], "files_scanned": 0,
-              "values_seen": 0}
+              "values_seen": 0, "skipped_dirs": []}
     for root in roots:
         root = os.path.abspath(root)
         n_files = n_vals = 0
         unreadable = []
-        for path, fm_text, _body in fp.iter_markdown(root, unreadable):
+        skipped = []
+        for path, fm_text, _body in fp.iter_markdown(root, unreadable, skipped):
             n_files += 1
             try:
                 fm = yaml.safe_load(fm_text)
@@ -92,9 +93,13 @@ def scan(roots, baseline, aliases=None):
         for u in unreadable:
             u["root"] = root
         report["unreadable"] += unreadable
+        for s in skipped:
+            s["root"] = root
+        report["skipped_dirs"] += skipped
         report["roots"].append({"root": root, "files": n_files,
                                 "path_values": n_vals,
-                                "unreadable": len(unreadable)})
+                                "unreadable": len(unreadable),
+                                "skipped_dirs": len(skipped)})
         report["files_scanned"] += n_files
         report["values_seen"] += n_vals
     return report
@@ -180,6 +185,26 @@ def unavailable_mounts(failing, containers=("/Volumes", "/mnt", "/media")):
     return hits
 
 
+def excluded_path_values(failing):
+    """Failing VALUES that reference a path through a directory the walk itself excludes by nature
+    (`.claude/worktrees/…`, `worktrees/`, and frontmatter_paths.SKIP_DIRS' other entries).
+
+    The walk no longer SCANS those directories, so a dead reference living there never reaches
+    `failing` any more — but a VALUE in a canonical, scanned file can still point AT one (e.g. a
+    `related:` field citing a path inside a worktree that has since been removed), and whether that
+    reference is dead is an artifact of which worktrees happen to exist right now, not a fact about
+    the vault. Baselining it would be the same irreversibility as an unmounted volume: a value whose
+    dead-ness depends on transient, agent-created state must never be enshrined as permanently dead.
+    """
+    hits = []
+    for f in failing:
+        parts = f["value"].replace("\\", "/").split("/")
+        hit_names = [p for p in parts if p in fp.SKIP_DIRS]
+        if hit_names:
+            hits.append({**f, "excluded_dir": hit_names[0]})
+    return hits
+
+
 def self_test():
     """KNOWN-NEGATIVE PROOF. A check that has only ever passed is not yet a check.
 
@@ -208,6 +233,30 @@ def self_test():
              len(r["unparseable"]) == 1),
             ("root is named in the report", r["roots"][0]["root"] == os.path.abspath(d)),
         ]
+        # KNOWN-NEGATIVE: a NESTED CHECKOUT (worktree) is excluded from the walk entirely
+        # (governance#456/#458) — a dead reference living there must never inflate `failing`, and the
+        # exclusion itself must be visible in the report, not a silently shrinking denominator.
+        wt = os.path.join(d, ".claude", "worktrees", "agent-fake123")
+        os.makedirs(wt)
+        open(os.path.join(wt, "ghost.md"), "w", encoding="utf-8").write(
+            "---\nid: ghost\nrelated: Old/Layout/State.md\n---\n\nbody\n")
+        r_wt = scan([d], set())
+        checks.append(("a file under .claude/worktrees/ is not scanned at all",
+                       r_wt["roots"][0]["files"] == r["roots"][0]["files"]))
+        checks.append(("the skipped worktree directory is named in the report",
+                       any(s["name"] == "worktrees" for s in r_wt["skipped_dirs"])))
+        checks.append(("the skipped worktree's md-file cost is counted",
+                       any(s["name"] == "worktrees" and s["md_files"] == 1
+                           for s in r_wt["skipped_dirs"])))
+        shutil.rmtree(os.path.join(d, ".claude"))
+        # KNOWN-NEGATIVE: excluded_path_values flags a VALUE pointing INTO an excluded directory,
+        # independent of whether the file citing it was itself scanned — its dead-ness is an artifact
+        # of transient, agent-created state (a worktree created and removed routinely), never a fact
+        # about the vault, so it must never be eligible for --write-baseline.
+        ep = excluded_path_values([{"value": ".claude/worktrees/agent-x/Notes/Thing.md",
+                                    "file": "f", "key": "k", "root": d}])
+        checks.append(("a value referencing a path through an excluded directory is flagged",
+                       len(ep) == 1 and ep[0]["excluded_dir"] == "worktrees"))
         # UNAVAILABLE is a THIRD state, and the check that matters is that it is not
         # confused with either neighbour: an unmounted volume must not read as a dead
         # file, and an ordinary missing file must not read as unavailable. Both
@@ -381,6 +430,7 @@ def main():
     r["aliases"] = {k: v for k, v in aliases.items()}
     r["probable_cross_root"] = probable_cross_root(r["failing"], args.vault_root)
     r["unavailable"] = unavailable_mounts(r["failing"])
+    r["excluded_path"] = excluded_path_values(r["failing"])
 
     if args.write_baseline:
         if not args.baseline:
@@ -419,6 +469,22 @@ def main():
                 "Mount the volume and re-run, or sever the reference deliberately — this "
                 "refuses rather than guessing which."
                 % (len(r["unavailable"]), ex["value"][:70], ex["missing_mount"]))
+        # 🔴 Same irreversibility, a third door: a value pointing INTO a directory the walk itself
+        # excludes by nature (a worktree, a .git, a .trash — frontmatter_paths.SKIP_DIRS) is not known
+        # to be dead either: its target's existence is an artifact of transient, agent-created state
+        # (a worktree created and removed routinely), not a fact about the vault. Baselining it would
+        # permanently record a value as known-bad for a reason that has nothing to do with the vault.
+        if r["excluded_path"]:
+            ex = r["excluded_path"][0]
+            raise SystemExit(
+                "REFUSING to write a baseline: %d failing value(s) reference a path through an "
+                "EXCLUDED directory (%r), not a dead vault path.\n"
+                "  e.g. %s\n"
+                "A worktree (or other excluded directory) is created and removed routinely, so "
+                "whether this value resolves right now says nothing about the vault. Baselining it "
+                "would permanently record that as known-bad.\n"
+                "Fix or remove the reference deliberately — this refuses rather than guessing."
+                % (len(r["excluded_path"]), ex["excluded_dir"], ex["value"][:70]))
         # A known-bad with no stated REASON rots into "we decided to ignore this"
         # with nobody remembering why — the same shape as a tombstone naming a
         # supersedor nobody verified. So every entry carries a reason, and one that
@@ -454,8 +520,20 @@ def main():
     for pre, rt in sorted(aliases.items()):
         print("ALIAS %s -> %s" % (pre, rt))
     for row in r["roots"]:
-        print("READ %s  (%d md files, %d path values, %d unreadable)"
-              % (row["root"], row["files"], row["path_values"], row["unreadable"]))
+        print("READ %s  (%d md files, %d path values, %d unreadable, %d dir(s) skipped)"
+              % (row["root"], row["files"], row["path_values"], row["unreadable"],
+                 row["skipped_dirs"]))
+    if r["skipped_dirs"]:
+        by_name = {}
+        for s in r["skipped_dirs"]:
+            agg = by_name.setdefault(s["name"], {"instances": 0, "md_files": 0})
+            agg["instances"] += 1
+            agg["md_files"] += s["md_files"]
+        print("SKIPPED directories (excluded by nature, not scanned):")
+        for name in sorted(by_name):
+            agg = by_name[name]
+            print("    %-16s %d instance(s), %d .md file(s) not scanned"
+                  % (name, agg["instances"], agg["md_files"]))
     print("resolved            : %d" % r["resolved"])
     print("  of which CROSS-VAULT (resolved via an --alias): %d" % len(r["cross_vault"]))
     print("baselined known-bad : %d%s" % (r["baselined"],
@@ -480,6 +558,12 @@ def main():
             print("      %s  resolves under %s  (implied alias %r)"
                   % (x["value"][:52], os.path.basename(x["resolves_under"]),
                      x["implied_alias"]))
+    if r["excluded_path"]:
+        print("  ⚠️  of which reference an EXCLUDED directory (not dead, unknowable): %d"
+              % len(r["excluded_path"]))
+        for x in r["excluded_path"][:5]:
+            print("        %s  (through %r — refused for --write-baseline)"
+                  % (x["value"][:70], x["excluded_dir"]))
     for f in r["failing"][:25]:
         print("   DEAD %s :: %s :: %s" % (f["file"], f["key"], f["value"][:70]))
     for u in r["unparseable"][:10]:

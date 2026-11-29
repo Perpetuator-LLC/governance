@@ -182,6 +182,38 @@ assert not any(p.endswith('plain.md') for p, _, _ in results), results
 assert any(p.endswith('note.md') for p, _, _ in results), 'the real frontmatter file vanished too'
 "
 
+# --- governance#456/#458: a nested checkout (worktree) is excluded, under BOTH the names a worktree
+#     path actually takes here (a bare 'worktrees/' and '.claude/worktrees/'), and the exclusion
+#     itself is reported with how many .md files it cost -------------------------------------------
+mkdir -p "$TMP/vwt/.claude/worktrees/agent-a1" "$TMP/vwt/worktrees/agent-a2" "$TMP/vwt/notes"
+printf -- '---\nkey: x\n---\n' > "$TMP/vwt/.claude/worktrees/agent-a1/ghost1.md"
+printf -- '---\nkey: x\n---\n' > "$TMP/vwt/worktrees/agent-a2/ghost2.md"
+printf -- '---\nkey: x\n---\n' > "$TMP/vwt/notes/real.md"
+pyok "a file under '.claude/worktrees/' is never walked into" \
+  "
+results = list(iter_markdown('$TMP/vwt'))
+assert not any('ghost1.md' in p for p, _, _ in results), results
+"
+pyok "a file under a bare 'worktrees/' is never walked into either" \
+  "
+results = list(iter_markdown('$TMP/vwt'))
+assert not any('ghost2.md' in p for p, _, _ in results), results
+assert any(p.endswith('real.md') for p, _, _ in results), 'the real file vanished too'
+"
+pyok "the skipped_dirs collector names BOTH worktree instances, each with its md-file cost" \
+  "
+skipped = []
+list(iter_markdown('$TMP/vwt', skipped_dirs=skipped))
+names = [s['name'] for s in skipped]
+assert names.count('worktrees') == 2, skipped
+assert all(s['md_files'] == 1 for s in skipped if s['name'] == 'worktrees'), skipped
+"
+pyok "skipped_dirs is empty when the collector is omitted — no behaviour change for an existing caller" \
+  "
+results = list(iter_markdown('$TMP/vwt'))
+assert not any('ghost' in p for p, _, _ in results), 'omitting skipped_dirs must not change EXCLUSION'
+"
+
 # "Unreadable" is made by a test double, not by mode bits: root ignores mode bits and CI runs the
 # suites as root, so a chmod-000 case passes or fails depending on who runs it. The double raises
 # what the real call raises (PermissionError from open, False from os.access); the chmod cases below
