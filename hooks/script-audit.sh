@@ -12,6 +12,12 @@
 # *.sh *.py *.js *.mjs *.cjs *.ts). An argument such as `wc -l ./creds.ini` or `cp ./x.sh /y` is not
 # executed, so it is never a candidate (governance#274: that heuristic copied credential files).
 #
+# A command WRAPPER (`env`, `timeout`, `nohup`, `time`, `exec`, `nice`, `command`, `builtin`, `xargs`,
+# `sudo`, `stdbuf`) keeps command position through its own flags/option-arguments and any leading
+# `env`-style VAR=val, so `timeout 5 ./x.sh` and `nohup ./x.sh` still arm/capture the real target
+# (governance#274 cisa c200079: narrowing to the command word alone, with no wrapper allowance, had
+# silently dropped audit coverage for exactly the long-running-script forms agents use most).
+#
 # Contract:
 #   - Exit 0 ALWAYS. This is an audit recorder, never a gate — it must never block a tool call
 #     and never fail the command (the safety gate is bash-safety-gate.sh's job).
@@ -103,11 +109,23 @@ cmd=$(tool_field "$input" .tool_input.command .toolInput.command)
 #
 # `cand_src[]` is a plain indexed array, parallel to `candidates[]` by position (1 = this candidate
 # came from source/'.', hash-only): no associative array anywhere in this hook (governance#284).
+#
+# A WRAPPER word (env, timeout, nohup, time, exec, nice, command, builtin, xargs, sudo, stdbuf) does
+# not itself occupy command position: `wrap` names the current wrapper (if any) while still looking
+# for its real target, `wrap_pos_pending` marks a required positional argument before the target
+# (only `timeout`'s DURATION today), and `wrap_arg_pending` marks that the PREVIOUS token was a flag
+# of `wrap` known to take a following value (so that value is skipped too, not mistaken for the
+# target). None of this is a safety boundary — it is a best-effort widening of what counts as "the
+# command actually run", same spirit as the direct-exec heuristic above.
 declare -a candidates=()
 declare -a cand_src=()
 armed=0; armed_src=0; cmdpos=1
+wrap=""; wrap_pos_pending=0; wrap_arg_pending=0
 for tok in $(printf '%s\n' "$cmd" | tr ';|&()\n<>' ';;;;;;  ' | sed 's/;/ ; /g'); do
-  if [[ "$tok" == ";" ]]; then cmdpos=1; armed=0; continue; fi
+  if [[ "$tok" == ";" ]]; then
+    cmdpos=1; armed=0; wrap=""; wrap_pos_pending=0; wrap_arg_pending=0
+    continue
+  fi
   if [[ "$tok" =~ ^(bash|sh|zsh|dash|source|\.|python|python2|python3|node)$ ]]; then
     armed=1; cmdpos=0
     if [[ "$tok" == source || "$tok" == . ]]; then armed_src=1; else armed_src=0; fi
@@ -121,7 +139,32 @@ for tok in $(printf '%s\n' "$cmd" | tr ';|&()\n<>' ';;;;;;  ' | sed 's/;/ ; /g')
     continue
   fi
   if [[ $cmdpos -eq 1 ]]; then
-    [[ "$tok" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]] && continue   # a leading VAR=val keeps command position
+    [[ "$tok" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]] && continue   # a leading VAR=val (bare, or after env) keeps command position
+
+    if [[ $wrap_pos_pending -eq 1 && "$tok" != -* ]]; then
+      wrap_pos_pending=0; continue   # timeout's DURATION: positional, not the target
+    fi
+    if [[ -n "$tok" && "$tok" == -* ]]; then
+      if [[ -n "$wrap" ]]; then
+        case "$wrap $tok" in   # flags of a wrapper that take a separate value: skip that value too
+          "nice -n"|"sudo -u"|"sudo -g"|"sudo -h"|"sudo -r"|"sudo -t"|"sudo -p"|"sudo -R"|"sudo -C"|"sudo -D"|"sudo -U"| \
+          "xargs -I"|"xargs -n"|"xargs -P"|"xargs -L"|"xargs -d"|"xargs -s"|"xargs -a"|"xargs -E"| \
+          "stdbuf -i"|"stdbuf -o"|"stdbuf -e"|"timeout -k"|"timeout -s"|"env -u"|"env -C")
+            wrap_arg_pending=1 ;;
+        esac
+        continue   # a wrapper's own flag never the target itself
+      fi
+      cmdpos=0; continue
+    fi
+    if [[ $wrap_arg_pending -eq 1 ]]; then
+      wrap_arg_pending=0; continue   # the value belonging to the wrapper flag just seen
+    fi
+    if [[ -z "$wrap" ]] && [[ "$tok" =~ ^(env|timeout|nohup|time|exec|nice|command|builtin|xargs|sudo|stdbuf)$ ]]; then
+      wrap="$tok"
+      [[ "$tok" == timeout ]] && wrap_pos_pending=1
+      continue
+    fi
+    wrap=""; wrap_pos_pending=0; wrap_arg_pending=0
     cmdpos=0
     # direct execution of the command word: a relative path, or a recognizable script file
     if [[ "$tok" == ./* || "$tok" == ../* \

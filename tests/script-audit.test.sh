@@ -118,6 +118,69 @@ rc=$(run "$h" "./$f")
   && ok "an unrecognised extension (.txt) is never captured" \
   || bad "an unrecognised extension was captured"
 
+# --- command WRAPPERS keep command position (cisa c200079 send-back on PR 461, governance#274) ---
+# Narrowing capture to the command word alone had silently dropped coverage for a script run through
+# a wrapper: `timeout 5 ./x.sh`, `nohup ./x.sh &` and similar are common agent forms for long-running
+# or backgrounded work, exactly where losing the audit trail matters most.
+wrap_cases=(
+  "env:env FOO=1 __T__"
+  "timeout:timeout 5 __T__"
+  "nohup:nohup __T__"
+  "time:time __T__"
+  "exec:exec __T__"
+  "nice:nice -n 10 __T__"
+  "command:command __T__"
+  "builtin:builtin __T__"
+  "xargs:xargs __T__"
+  "sudo:sudo -u someone __T__"
+  "stdbuf (attached mode):stdbuf -oL __T__"
+  "stdbuf (separate mode):stdbuf -o L __T__"
+)
+for spec in "${wrap_cases[@]}"; do
+  n=$((n+1))
+  wname="${spec%%:*}"; tmpl="${spec#*:}"
+  h="$TMP/home-wrap-$n"; mkdir -p "$h"
+  f="$TMP/wrap-$n.sh"; printf 'marker-wrap-%s\n' "$n" > "$f"
+  wcmd="${tmpl/__T__/$f}"
+  rc=$(run "$h" "$wcmd")
+  [ "$rc" = 0 ] && logged "$h" "marker-wrap-$n" \
+    && ok "wrapper '$wname' ('$wcmd'): target still captured" \
+    || bad "wrapper '$wname' ('$wcmd'): target NOT captured (rc=$rc)"
+done
+
+# --- a credential-named target reached THROUGH a wrapper stays hash-only (same contract as direct) --
+h="$TMP/home-wrap-cred"; mkdir -p "$h"
+f="$TMP/wrap-creds.sh"; printf 'FAKEKEY=CANARYqpWRAP\n' > "$f"
+rc=$(run "$h" "sudo -u someone $f")
+[ "$rc" = 0 ] && ! logged "$h" "CANARYqpWRAP" && logged "$h" "script=$f" \
+  && logged "$h" "content withheld (credential-name)" \
+  && ok "a credential-named target reached through a wrapper ('sudo -u someone <file>') stays hash-only" \
+  || bad "a credential-named target through a wrapper leaked its content"
+
+# --- mutant: the wrapper word list emptied must fail a NAMED test, not just "fewer things logged" --
+# (every dynamic wrapper case above already goes red under this mutant too; this one names the cause.)
+if grep -qE '\(env\|timeout\|nohup\|time\|exec\|nice\|command\|builtin\|xargs\|sudo\|stdbuf\)' "$HOOK"; then
+  ok "the command-wrapper word list is present in the hook (env/timeout/nohup/time/exec/nice/command/builtin/xargs/sudo/stdbuf)"
+else
+  bad "the command-wrapper word list is missing from the hook (wrapper audit coverage silently gone)"
+fi
+
+# --- a wrapped interpreter invocation still arms correctly: 'timeout 5 bash x.sh' captures x.sh -----
+h="$TMP/home-wrap-interp"; mkdir -p "$h"
+f="$TMP/wrap-interp.sh"; echo 'marker-wrap-interp' > "$f"
+rc=$(run "$h" "timeout 5 bash $f")
+[ "$rc" = 0 ] && logged "$h" "marker-wrap-interp" \
+  && ok "'timeout 5 bash <file>': the wrapped interpreter form still captures" \
+  || bad "'timeout 5 bash <file>' was not captured"
+
+# --- a non-wrapper leading word (an ordinary command) still yields no candidate (control) ----------
+h="$TMP/home-wrap-control"; mkdir -p "$h"
+f="$TMP/wrap-control.sh"; echo 'marker-wrap-control' > "$f"
+rc=$(run "$h" "grep foo $f")
+[ "$rc" = 0 ] && ! logged "$h" "marker-wrap-control" \
+  && ok "an ordinary command ('grep foo <file>') is not mistaken for a wrapper: no candidate" \
+  || bad "an ordinary leading word was mistaken for a wrapper"
+
 # --- a file that does not resolve (missing, or an unexpanded var) is skipped SILENTLY ------------
 h="$TMP/home-missing"; mkdir -p "$h"
 rc=$(run "$h" "bash $TMP/does-not-exist.sh")
