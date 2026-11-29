@@ -199,6 +199,31 @@ out=$(run_gate mcp__perpetuator__gitea_comment_on_issue comment "see c165925 for
 [[ $rc -eq 0 ]] && pass "coa c189239: \"comment NNN\" prose counts as an id-bearing context" \
   || fail "coa c189239: \"comment NNN\" prose was not recognized (rc=$rc): $out"
 
+# --- 1i8. governance#452 gap 1: a guessed comment id that equals a DIFFERENT, already-settled
+#     comment's id — seen only via a listing, not a create call — must not pass on that coincidence
+#     alone when it sits close to one a create call genuinely minted in this same transcript. Both
+#     observed cases were a post batched with a message citing a guessed id; the hook allowed it, and
+#     the real id differed. ---
+T1i8="$TMP/t1i8.jsonl"
+mktranscript "$T1i8" \
+  '{"type":"tool_result","comment_id":200100}' \
+  '{"type":"tool_result","comments":[{"id":200080,"body":"an older, unrelated comment","user":"nik"}]}'
+out=$(run_gate mcp__perpetuator__gitea_comment_on_issue comment "see c200080 for context" "$T1i8"); rc=$?
+[[ $rc -eq 2 ]] && pass "governance#452 gap 1: a guessed id matching a NEARBY but different comment's id (not the one minted) is refused" \
+  || fail "governance#452 gap 1: a near-miss guessed id was wrongly allowed (rc=$rc): $out"
+# control: citing the id a create call ACTUALLY minted, same transcript, still allows
+out=$(run_gate mcp__perpetuator__gitea_comment_on_issue comment "see c200100 for context" "$T1i8"); rc=$?
+[[ $rc -eq 0 ]] && pass "governance#452 gap 1 control: citing the id actually minted (exact match) still allows" \
+  || fail "governance#452 gap 1 control: the actually-minted id was wrongly refused (rc=$rc): $out"
+# control: a comment id far from any mint (outside the near-miss window) is unaffected by this guard
+T1i9="$TMP/t1i9.jsonl"
+mktranscript "$T1i9" \
+  '{"type":"tool_result","comment_id":200100}' \
+  '{"type":"tool_result","comments":[{"id":100000,"body":"a long-settled, unrelated comment","user":"nik"}]}'
+out=$(run_gate mcp__perpetuator__gitea_comment_on_issue comment "see c100000 for context" "$T1i9"); rc=$?
+[[ $rc -eq 0 ]] && pass "governance#452 gap 1 control: a seen id far outside the near-miss window is unaffected" \
+  || fail "governance#452 gap 1 control: a far-away, genuinely seen id was wrongly refused (rc=$rc): $out"
+
 # --- 1j. governance#451 (cisa P1): only tool RESULTS and user/peer messages count as "minted" — the
 #     assistant's OWN text and its own tool_use.input never do. A top-level "assistant" entry is the
 #     model's own turn; Claude Code wraps a real tool_result the same way it wraps a genuine human
@@ -339,10 +364,11 @@ out=$(run_gate mcp__perpetuator__gitea_comment_on_issue comment "see c76292 for 
 [[ "$out" == *"not checking"* ]] && pass "no transcript_path: says it is NOT CHECKING, not silently clean" \
   || fail "no transcript_path failed open with no 'not checking' signal: $out"
 
-# --- 7d. the transcript read is BOUNDED to a tail window (cisa non-blocking note 3, c138010): an id
-#     minted further back than the window is not found (same refusal as never minted); the same id
-#     minted inside the window is found. Built with python for speed — bash line-by-line padding of
-#     this size is minutes slower for no benefit. ---
+# --- 7d. governance#452 gap 2: the FAST read is bounded to a tail window, but an id minted further
+#     back than it now falls back to a full, unbounded re-parse before refusing — a session whose
+#     transcript is far larger than the window (one observed case: ~89 MB) no longer refuses an id
+#     minted near the start as if it were never minted at all. Built with python for speed — bash
+#     line-by-line padding of this size is minutes slower for no benefit. ---
 T7D_FAR="$TMP/t7d-far.jsonl"
 T7D_NEAR="$TMP/t7d-near.jsonl"
 python3 - "$T7D_FAR" "$T7D_NEAR" <<'PY'
@@ -361,11 +387,16 @@ with open(near, "w") as fh:
     fh.write(mint)               # the real mint sits in the last few hundred bytes -> inside the tail window
 PY
 out=$(run_gate mcp__perpetuator__gitea_comment_on_issue comment "see c999001 for context" "$T7D_FAR"); rc=$?
-[[ $rc -eq 2 ]] && pass "an id minted before the tail-read window is treated as not seen (bounded read is live)" \
-  || fail "an id minted outside the 10 MB tail window was still found — the read is not actually bounded (rc=$rc): $out"
+[[ $rc -eq 0 ]] && pass "governance#452: an id minted before the tail-read window is recovered by the unbounded fallback" \
+  || fail "governance#452: an id minted outside the 10 MB tail window was wrongly refused (rc=$rc): $out"
 out=$(run_gate mcp__perpetuator__gitea_comment_on_issue comment "see c999001 for context" "$T7D_NEAR"); rc=$?
-[[ $rc -eq 0 ]] && pass "the same id minted INSIDE the tail-read window is still found" \
+[[ $rc -eq 0 ]] && pass "the same id minted INSIDE the tail-read window is still found (fast path, no fallback needed)" \
   || fail "an id minted inside the 10 MB tail window was not found (rc=$rc): $out"
+# control: the unbounded fallback is not an always-allow — an id genuinely absent from an
+# over-the-window file (never minted anywhere, not just outside the tail) is still refused
+out=$(run_gate mcp__perpetuator__gitea_comment_on_issue comment "see c999002 for context" "$T7D_FAR"); rc=$?
+[[ $rc -eq 2 ]] && pass "governance#452 control: an id never minted at all, in an over-the-window file, is still refused" \
+  || fail "governance#452 control: a never-minted id in a large file was wrongly allowed (rc=$rc): $out"
 
 # --- 8. a MISSING gated-tool list fails open, and says so — never a silent allow ---
 T8="$TMP/t8.jsonl"

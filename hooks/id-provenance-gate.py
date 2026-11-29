@@ -249,17 +249,56 @@ ID_CONTEXT_KEYS = {"comment_id"}
 COMMENT_PROSE_RX = re.compile(r"(?<![A-Za-z0-9_])comment\s+(\d{3,7})(?![A-Za-z0-9_])", re.IGNORECASE)
 
 
+# governance#452 gap 1: how close a cited comment id may sit to one a create call actually minted
+# before it is treated as a guess, not a citation — two observed cases both guessed within single
+# digits of the real id. Widened past that for margin: a guess landing on some OTHER already-settled
+# comment's id within this window is still a guess at what the next id would be, not a citation of
+# that other comment (nothing about either call names it).
+NEAR_MISS_WINDOW = 50
+
+
+def _near_minted_mismatch(digits, minted_ids):
+    """True when `digits` sits within NEAR_MISS_WINDOW of some id a comment-CREATE call actually
+    returned, but is not that id itself. In a busy repo, comment ids mint close together, and a
+    session has often already read a listing that holds the neighbouring ones — so a guess off by a
+    few can equal a real, DIFFERENT comment's id already in the transcript, and the plain provenance
+    check (proving the digits appear somewhere, not that they're what THIS call will get) passes it.
+    An EXACT match against a mint is never flagged here: that's the ordinary, legitimate case this
+    gate exists to allow, not the guess this check exists to catch."""
+    try:
+        n = int(digits)
+    except ValueError:
+        return False
+    for minted in minted_ids:
+        if minted == digits:
+            continue
+        try:
+            if abs(int(minted) - n) <= NEAR_MISS_WINDOW:
+                return True
+        except ValueError:
+            continue
+    return False
+
+
 def _is_comment_object(obj):
     return isinstance(obj, dict) and "id" in obj and "body" in obj
 
 
-def _walk_leaves(obj, id_context=None):
+def _walk_leaves(obj, id_context=None, minted_ids=None):
     """Yield every STRING leaf's text, depth-first — used for the textual id forms (c<N>,
     issuecomment-<N>, a commit sha, a card anchor) and for the prose "comment NNN" context below.
     Number leaves are never yielded as general searchable text (that was the bug: see ID_CONTEXT_KEYS
     above) — instead, when `id_context` (a set) is given, a number found as the value of an id-bearing
     KEY is added to it directly, in its decimal text form. `bool` is checked before `(int, float)`
-    because `bool` is a subclass of `int` in Python and `True`/`False` are never an id."""
+    because `bool` is a subclass of `int` in Python and `True`/`False` are never an id.
+
+    `minted_ids` (governance#452 gap 1) collects the SAME digit strings as `id_context`, but only
+    the ones found under an `ID_CONTEXT_KEYS` key — a forge tool's own creation-call return
+    (`comment_id`), never an "id" field merely found inside a LISTING's comment object. The
+    distinction matters: `id_context` answers "has this digit string been seen anywhere id-shaped",
+    which is what the plain provenance check uses; `minted_ids` answers the narrower "did a
+    comment-CREATE call actually return this id", which is what the near-miss check below needs to
+    tell a real mint from an older, merely-nearby id a listing happened to also carry."""
     if isinstance(obj, str):
         yield obj
     elif isinstance(obj, bool):
@@ -271,25 +310,33 @@ def _walk_leaves(obj, id_context=None):
         for k, v in obj.items():
             if id_context is not None and isinstance(k, str):
                 key_l = k.lower()
-                if key_l in ID_CONTEXT_KEYS or (key_l == "id" and is_comment):
+                is_mint_key = key_l in ID_CONTEXT_KEYS
+                if is_mint_key or (key_l == "id" and is_comment):
+                    val = None
                     if isinstance(v, bool):
                         pass
                     elif isinstance(v, (int, float)):
-                        id_context.add(str(v))
+                        val = str(v)
                     elif isinstance(v, str) and v.strip().isdigit():
-                        id_context.add(v.strip())
-            yield from _walk_leaves(v, id_context)
+                        val = v.strip()
+                    if val is not None:
+                        id_context.add(val)
+                        if is_mint_key and minted_ids is not None:
+                            minted_ids.add(val)
+            yield from _walk_leaves(v, id_context, minted_ids)
     elif isinstance(obj, list):
         for v in obj:
-            yield from _walk_leaves(v, id_context)
+            yield from _walk_leaves(v, id_context, minted_ids)
 
 
-def read_transcript(path):
-    """-> (text, id_context) — text is every STRING leaf from every JSON line in the transcript, each
-    leaf and each line joined by a REAL newline; id_context is the set of digit strings found either
-    as the value of an id-bearing JSON key (see ID_CONTEXT_KEYS / _walk_leaves) or in a "comment NNN"
-    prose mention within that same text. Returns (None, None) on an unreadable file. Best-effort: a
-    line that doesn't parse is skipped, never fatal — the transcript is a log, not a contract.
+def read_transcript(path, bounded=True):
+    """-> (text, id_context, minted_ids) — text is every STRING leaf from every JSON line in the
+    transcript, each leaf and each line joined by a REAL newline; id_context is the set of digit
+    strings found either as the value of an id-bearing JSON key (see ID_CONTEXT_KEYS / _walk_leaves)
+    or in a "comment NNN" prose mention within that same text; minted_ids is the narrower subset
+    that came specifically from a comment-CREATE call's own return (governance#452 gap 1). Returns
+    (None, None, None) on an unreadable file. Best-effort: a line that doesn't parse is skipped,
+    never fatal — the transcript is a log, not a contract.
 
     Walking the parsed structure, rather than re-serializing the whole object with `json.dumps`,
     matters for one reason: a tool's own multi-line output (`git ls-remote`, one ref per line) holds
@@ -301,20 +348,26 @@ def read_transcript(path):
     sees it; joining leaves (and lines) with an actual "\\n" character — never the two-character
     escape — keeps that boundary genuine everywhere a tool's own output used one.
 
-    Bounded to the last MAX_TRANSCRIPT_READ_BYTES of the file (a tail read, binary-seek so the byte
-    offset is unambiguous): the first line after the seek is dropped unconditionally, since the seek
-    almost certainly landed inside it, not at its start."""
+    Bounded to the last MAX_TRANSCRIPT_READ_BYTES of the file by default (a tail read, binary-seek so
+    the byte offset is unambiguous): the first line after the seek is dropped unconditionally, since
+    the seek almost certainly landed inside it, not at its start. `bounded=False` (governance#452 gap
+    2) reads the WHOLE file instead — an id minted earlier than this window in a session whose
+    transcript is far larger than it (one observed case: ~89 MB) would otherwise be refused as if
+    never minted at all. Callers use this only as a FALLBACK, after the cheap bounded read has
+    already failed to find the id: the common case (an id within the window, which is most of them)
+    never pays for a second, full parse of the file."""
     try:
         size = os.path.getsize(path)
         with open(path, "rb") as fh:
-            if size > MAX_TRANSCRIPT_READ_BYTES:
+            if bounded and size > MAX_TRANSCRIPT_READ_BYTES:
                 fh.seek(size - MAX_TRANSCRIPT_READ_BYTES)
                 fh.readline()
             raw = fh.read()
     except OSError:
-        return None, None
+        return None, None, None
     chunks = []
     id_context = set()
+    minted_ids = set()
     for line in raw.decode("utf-8", errors="replace").splitlines():
         line = line.strip()
         if not line:
@@ -333,10 +386,10 @@ def read_transcript(path):
         # flushes the pending call's own tool_use to the transcript before its PreToolUse hook runs.
         if isinstance(obj, dict) and obj.get("type") == "assistant":
             continue
-        chunks.append("\n".join(_walk_leaves(obj, id_context)))
+        chunks.append("\n".join(_walk_leaves(obj, id_context, minted_ids)))
     text = "\n".join(chunks)
     id_context.update(m.group(1) for m in COMMENT_PROSE_RX.finditer(text))
-    return text, id_context
+    return text, id_context, minted_ids
 
 
 def main():
@@ -382,7 +435,7 @@ def main():
     if not transcript_path:
         print("id-provenance-gate: not checking — no transcript_path in the hook payload", file=sys.stderr)
         return 0
-    transcript, id_context = read_transcript(transcript_path)
+    transcript, id_context, minted_ids = read_transcript(transcript_path)
     if transcript is None:
         print(f"id-provenance-gate: not checking — transcript unreadable at {transcript_path!r}", file=sys.stderr)
         return 0  # fails open: no transcript to check against is this gate's limitation, not a finding
@@ -391,15 +444,50 @@ def main():
     if user_prompt:
         id_context.update(m.group(1) for m in COMMENT_PROSE_RX.finditer(user_prompt))
 
+    # governance#452 gap 2: the bounded tail read can push an id minted far earlier in a long session
+    # outside the window it searches — refusing it as if never minted at all. Paid only as a FALLBACK,
+    # the first time the bounded read fails to find an id: a full, unbounded re-parse of the whole
+    # file, memoized so a second refusal-bound id in the same call does not pay for it twice.
+    full_scan_done = False
+    full_transcript = full_id_context = full_minted_ids = None
+
+    def full_scan():
+        nonlocal full_scan_done, full_transcript, full_id_context, full_minted_ids
+        if not full_scan_done:
+            full_scan_done = True
+            full_transcript, full_id_context, full_minted_ids = read_transcript(transcript_path, bounded=False)
+        return full_transcript, full_id_context, full_minted_ids
+
     for kind, raw_id in ids:
         variants = id_variants(kind, raw_id)
         right_boundary = kind != "commit-sha"  # a short SHA is a left-aligned PREFIX of a full one
-        if any(_contains_bounded(transcript, v, right_boundary) for v in variants) or (
-            user_prompt and any(_contains_bounded(user_prompt, v, right_boundary) for v in variants)
-        ):
-            continue
         digits = bare_digits(kind, raw_id)
-        if digits is not None and digits in id_context:
+
+        found = any(_contains_bounded(transcript, v, right_boundary) for v in variants) or (
+            user_prompt and any(_contains_bounded(user_prompt, v, right_boundary) for v in variants)
+        )
+        if not found and digits is not None and digits in id_context:
+            found = True
+        all_minted = set(minted_ids)
+        if not found:
+            ft, fic, fmi = full_scan()
+            if ft is not None:
+                if any(_contains_bounded(ft, v, right_boundary) for v in variants) or (
+                    digits is not None and fic is not None and digits in fic
+                ):
+                    found = True
+                if fmi:
+                    all_minted |= fmi
+
+        if found and digits is not None and kind in ("short-comment", "issuecomment") \
+                and _near_minted_mismatch(digits, all_minted):
+            # governance#452 gap 1: a match elsewhere is not enough when the cited digits sit
+            # suspiciously close to an id a comment-create call actually minted, and aren't that id
+            # itself — a guess at the next id can coincidentally equal a different, already-settled
+            # comment's id and pass on that coincidence alone.
+            found = False
+
+        if found:
             continue
         print(
             f"BLOCKED: cites {raw_id!r} ({kind}), which no earlier tool result or user message in "
