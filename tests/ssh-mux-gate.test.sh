@@ -20,13 +20,15 @@
 # read-only `sshd -T` check) caps only CONCURRENT channels on one connection — it closes the PARALLEL
 # ride, never a SEQUENTIAL one: a master a ControlPersist duration keeps alive after its first session
 # ends can still carry the next session, touch-free, for any process running as that user. Closing
-# THAT needs both sides, pending a human decision on the same ticket: the CLIENT's own `ControlMaster
-# no` in owner-run tooling (never an agent's own command line, which this hook already restricts to
-# `ControlPath=none`), and, server-side, sshd's own `UnusedConnectionTimeout` (OpenSSH >= 9.2; whether
-# a given target's sshd is new enough is NOT checked by this hook) in a `Match` block for presence-
-# gated hosts, closing an idle connection regardless of the client. `ControlMaster`/`ControlPersist`
-# are CLIENT-only options — `sshd_config(5)` has neither keyword, so no server-side `Match` block can
-# set them (cisa SEND-BACK c202331, correcting this file's own prior wording of exactly that claim).
+# THAT is the CLIENT's own `ControlMaster no` (or at least `ControlPersist no`) in owner-run tooling for
+# presence-gated hosts — never an agent's own command line, which this hook already restricts to
+# `ControlPath=none`. That setting alone is enough: with no persisting master configured there, nothing
+# exists for a later call to reuse. Pending a human decision on the same ticket, not yet applied
+# everywhere. sshd's own `UnusedConnectionTimeout` adds EXTRA defence on top, against a client that
+# ignores that config — but it exists only on OpenSSH >= 9.2; on an older sshd the option is absent,
+# and the client setting above is the ONLY control. `ControlMaster`/`ControlPersist` are CLIENT-only
+# options — `sshd_config(5)` has neither keyword, so no server-side `Match` block can set them (cisa
+# SEND-BACK c202331, correcting this file's own prior wording of exactly that claim).
 #
 # A DELIBERATE trade, not a defect: a command that merely MENTIONS "ssh" with no actual invocation
 # (`echo "use ssh -M"`, `git log --grep ssh`, `env | grep ssh`) is now also refused. coa withdrew r4's

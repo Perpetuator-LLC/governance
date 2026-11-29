@@ -531,14 +531,17 @@ client ever asks for has to sit where an agent cannot override it: **perpetuator
 second session riding an already-open master alongside the first), never a *sequential* one. A master
 a `ControlPersist` duration keeps alive after its first session ends can still carry the **next**
 session, touch-free, for any process running as that user, entirely outside this hook's view (a plain
-`rsync`/`git`/an IaC playbook, none of which this hook sees). Closing the sequential ride needs BOTH
-sides, pending a human decision still open on that same ticket, not yet applied everywhere:
-- **Client:** `ControlMaster no` (or at least `ControlPersist no`) for presence-gated hosts, in the
-  owner-run tooling's own config — never an agent's command line, which this gate already restricts
-  to `ControlPath=none` and nothing else.
-- **Server:** sshd's own **`UnusedConnectionTimeout`** (OpenSSH ≥ 9.2) in a `Match` block for those
-  same hosts, closing a connection with no open channels regardless of what the client ever asks for
-  — whether a given target's sshd is new enough to support it is **not** checked by this gate.
+`rsync`/`git`/an IaC playbook, none of which this hook sees). Closing the sequential ride is the
+**client's** own `ControlMaster no` (or at least `ControlPersist no`) for presence-gated hosts, in the
+owner-run tooling's own config — never an agent's command line, which this gate already restricts to
+`ControlPath=none` and nothing else. **That one setting, alone, is enough:** with no persisting master
+configured there, nothing exists for a later call to reuse. Pending a human decision still open on
+perpetuator/mcp#2812, not yet applied everywhere.
+
+sshd's own **`UnusedConnectionTimeout`** adds **EXTRA** defence on top, against a client that ignores
+that config — closing a connection with no open channels, in a `Match` block for those same hosts,
+regardless of what the client ever asks for — but it exists only on **OpenSSH ≥ 9.2**; on an older
+sshd the option is absent, and the client setting above is the **only** control.
 
 **`ControlMaster`/`ControlPersist` are CLIENT-only options** — `sshd_config(5)` defines neither
 keyword, so no server-side `Match` block can set them (cisa SEND-BACK c202331, correcting an earlier

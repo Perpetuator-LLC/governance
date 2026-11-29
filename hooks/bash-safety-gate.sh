@@ -157,17 +157,18 @@ fi
 # `MaxSessions` caps only CONCURRENT channels on one connection, not reuse across time. A master a
 # `ControlPersist` duration keeps alive after its first session ends can still carry the NEXT session,
 # touch-free, for any process running as that user — `MaxSessions 1` closes the PARALLEL ride only.
-# Closing the SEQUENTIAL ride needs BOTH sides, pending a human decision tracked on mcp#2812, not yet
-# applied everywhere: the CLIENT's own `ControlMaster no` (or at least `ControlPersist no`) in the
-# owner-run tooling for presence-gated hosts — never an agent's own command line, which this hook
-# already restricts to `ControlPath=none` and nothing else — and, server-side, sshd's own
-# `UnusedConnectionTimeout` (OpenSSH >= 9.2; whether a given target's sshd is new enough to support it
-# is NOT checked by this hook) in a `Match` block for those same hosts, closing a connection with no
-# open channels regardless of what the client ever asks for. `ControlMaster`/`ControlPersist` THEMSELVES
-# are CLIENT-only options — `sshd_config(5)` defines neither keyword, so no `Match` block can set them;
-# naming them as if they were server-settable was this file's own earlier mistake (cisa SEND-BACK
-# c202331). "On every live host" is not yet true of either side. Per-use presence on the key itself (a
-# touch an agent cannot forge) still matters regardless of which of these gaps is open on a given host.
+# Closing the SEQUENTIAL ride is the CLIENT's own `ControlMaster no` (or at least `ControlPersist no`)
+# in the owner-run tooling for presence-gated hosts — never an agent's own command line, which this
+# hook already restricts to `ControlPath=none` and nothing else. That one setting, alone, is enough:
+# with no persisting master configured there, nothing exists for a later call to reuse. Pending a
+# human decision tracked on mcp#2812, not yet applied everywhere — "on every live host" is not yet
+# true of it. sshd's own `UnusedConnectionTimeout` is EXTRA defence on top, against a client that
+# ignores that config — but it exists only on OpenSSH >= 9.2; on an older
+# sshd the option is absent, and the client setting above is the ONLY control. `ControlMaster`/
+# `ControlPersist` THEMSELVES are CLIENT-only options — `sshd_config(5)` defines neither keyword, so no
+# `Match` block can set them; naming them as if they were server-settable was this file's own earlier
+# mistake (cisa SEND-BACK c202331). Per-use presence on the key itself (a touch an agent cannot forge)
+# still matters regardless of which of these gaps is open on a given host.
 #
 # Not closed by this, and not this gate's to close: `GIT_SSH=<wrapper>` (an external, unreadable
 # script); a Write/Edit to the user's own ssh config file (a human decision); scp/sftp/rsync -e/--rsh
@@ -334,7 +335,7 @@ sys.exit(0)
 PY
 )
     if [[ $? -ne 0 ]]; then
-      deny ssh-shape-not-allowed "this command mentions ssh/scp/sftp/rsync's remote-shell flag/GIT_SSH*/core.sshCommand ($ssh_shape_reason), and this gate allows only ssh [-o ControlPath=none] [-o <allowed opt>]... <host> [<remote command>] -- every other shape needs a human to run it. sshd MaxSessions 1 (perpetuator/mcp#2812) caps CONCURRENT sessions only, not a later reused one -- the durable control against reuse is sshd's own UnusedConnectionTimeout (OpenSSH >= 9.2, unchecked here) in a server Match block, plus the client's own ControlMaster no in owner-run tooling, pending that same ticket's owner decision."
+      deny ssh-shape-not-allowed "this command mentions ssh/scp/sftp/rsync's remote-shell flag/GIT_SSH*/core.sshCommand ($ssh_shape_reason), and this gate allows only ssh [-o ControlPath=none] [-o <allowed opt>]... <host> [<remote command>] -- every other shape needs a human to run it. sshd MaxSessions 1 (perpetuator/mcp#2812) caps CONCURRENT sessions only, not a later reused one -- the control that closes reuse is the client's own ControlMaster no in owner-run tooling, pending that same ticket's owner decision; sshd's UnusedConnectionTimeout adds EXTRA defence on top, but only where the target runs OpenSSH >= 9.2 -- on an older sshd the client setting is the only control."
     fi
   else
     # Without python3 there is no way to parse the command to confirm it matches the one allowed
