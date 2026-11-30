@@ -211,7 +211,29 @@ class Refusal(Exception):
 
 # --- rendering -----------------------------------------------------------------------------------
 
+def _refuse_unsafe_link(p):
+    """Refuse `p` if it is a symlink, or a regular file with more than one directory entry pointing
+    at it (a hard link, st_nlink > 1) — CISA 202861 on PR #283/#473: a symlinked engagement
+    directory (alpha → beta) or a symlinked .md file in an adapter's shared tree reads another
+    engagement's content under the wrong label, and a hard link has no separate target to confine: the
+    directory entry simply IS another name for the same bytes on disk, reachable from wherever its
+    other name sits too. A symlink's target COULD be resolved and checked against its own layer root
+    instead of refused outright, but a confinement check adds exactly the kind of subtlety (relative
+    vs. absolute targets, symlink chains, a target that is itself a symlink) this fix exists to avoid;
+    refusing outright needs none of it, and a legitimate render never needs either shape here — the
+    layers this function is called for are a layer's own content, not an installed HOME's own
+    symlinked artifacts (see ROOT above and inspect() below, a different, non-content use)."""
+    if os.path.islink(p):
+        raise Refusal(f"{p} is a symlink — refusing rather than reading through it into content "
+                       "outside its own layer")
+    if os.path.isfile(p) and os.stat(p).st_nlink > 1:
+        raise Refusal(f"{p} has {os.stat(p).st_nlink} hard links — its content is reachable from "
+                       "another path on this filesystem too, so it cannot be confined to its own "
+                       "layer; refusing")
+
+
 def layer_files(path):
+    _refuse_unsafe_link(path)
     if os.path.isfile(path):
         return [(os.path.basename(path), path)]
     found = []
@@ -224,9 +246,12 @@ def layer_files(path):
             # explicitly, by walking that one subdirectory directly (see seed_layers).
             dirs[:] = [x for x in dirs if x != SEED_ENGAGEMENTS_DIR]
             top = False
+        for sub in dirs:
+            _refuse_unsafe_link(os.path.join(d, sub))
         for f in fs:
             if f.endswith(".md"):
                 full = os.path.join(d, f)
+                _refuse_unsafe_link(full)
                 found.append((os.path.relpath(full, path), full))
     found.sort(key=lambda rel_full: (rel_full[0] != "AGENTS.md", rel_full[0]))
     return found
@@ -268,7 +293,11 @@ def cmd_render_or_check_out(a):
         if not os.path.exists(path):
             print(f"error: {name} layer not found: {path}", file=sys.stderr)
             return 2
-    body = build_body(layers)
+    try:
+        body = build_body(layers)
+    except Refusal as e:
+        print(f"refused: {e}", file=sys.stderr)
+        return 2
     if not body:
         print("error: the layers contain no Markdown — refusing to render an empty instruction file",
               file=sys.stderr)
