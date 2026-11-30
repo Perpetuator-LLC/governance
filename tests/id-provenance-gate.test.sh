@@ -53,6 +53,15 @@ real_compact_user_line() {  # a compaction summary wrapped the same way a real u
 real_denial_echo_line() {  # this hook's OWN prior refusal, echoed back as a FAILED tool result
   python3 -c 'import json,sys; print(json.dumps({"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":[{"type":"text","text":sys.argv[1]}],"is_error":True}]}}))' "$1"
 }
+# coa SEND-BACK c202763 on governance PR #470: a subagent's finished result (a task notification) and
+# a peer's own message both reach this session as a `type: "attachment"` line whose own nested
+# `attachment.type` is "queued_command" — real provenance, same as a tool result or a human prompt.
+real_queued_command_attachment_line() {  # real_queued_command_attachment_line <text> <source-label>
+  python3 -c 'import json,sys; print(json.dumps({"type":"attachment","attachment":{"type":"queued_command","source":sys.argv[2],"content":sys.argv[1]}}))' "$1" "$2"
+}
+real_other_attachment_line() {  # a NON-queued_command attachment (e.g. a pasted image) -- stays excluded
+  python3 -c 'import json,sys; print(json.dumps({"type":"attachment","attachment":{"type":"image"},"content":sys.argv[1]}))' "$1"
+}
 
 # A standard declared gated-tool list for this suite's own use — the hook ships with none (see its
 # own docstring: a list this repo ships would be a rule for every fleet, so WHICH tools and fields
@@ -517,6 +526,26 @@ mktranscript "$TR3c" "$(real_tool_result_line "BLOCKED: cites 'c555609' (short-c
 out=$(run_gate SendMessage message "see c555609 for context" "$TR3c"); rc=$?
 [[ $rc -eq 2 ]] && pass "a denial echo with no is_error flag at all is still never its own provenance (the BLOCKED-text skip alone)" \
   || fail "a denial echo without is_error was wrongly treated as provenance (rc=$rc): $out"
+
+# --- R3d. coa SEND-BACK c202763 on PR #470: a queued_command attachment is how a subagent's result
+#     and a peer's own message reach this session — real provenance, not the harness's own synopsis.
+#     The PRE-FIX code excluded every type:"attachment" line outright, refusing both shapes below. ---
+TR3d="$TMP/r3d.jsonl"
+mktranscript "$TR3d" "$(real_queued_command_attachment_line 'subagent finished: see c555610' 'task-notification')"
+out=$(run_gate SendMessage message "see c555610 for context" "$TR3d"); rc=$?
+[[ $rc -eq 0 ]] && pass "A1: an id first seen in a subagent result (queued_command, task-notification) is allowed" \
+  || fail "A1: a subagent result's queued_command attachment was wrongly refused (rc=$rc): $out"
+TR3e="$TMP/r3e.jsonl"
+mktranscript "$TR3e" "$(real_queued_command_attachment_line 'peer says: see c555611' 'peer-prompt')"
+out=$(run_gate SendMessage message "see c555611 for context" "$TR3e"); rc=$?
+[[ $rc -eq 0 ]] && pass "A2: an id first seen in a peer message (queued_command, peer prompt) is allowed" \
+  || fail "A2: a peer message's queued_command attachment was wrongly refused (rc=$rc): $out"
+# control: a DIFFERENT attachment (no queued_command marker) still carries no provenance
+TR3f="$TMP/r3f.jsonl"
+mktranscript "$TR3f" "$(real_other_attachment_line 'an image paste mentioning c555612')"
+out=$(run_gate SendMessage message "see c555612 for context" "$TR3f"); rc=$?
+[[ $rc -eq 2 ]] && pass "control: a non-queued_command attachment (an image paste) still carries no provenance" \
+  || fail "control: a non-queued_command attachment was wrongly treated as provenance (rc=$rc): $out"
 
 # --- R4. coa SEND-BACK c201689 finding 3: a tool result's JSON payload arrives as a STRING, not an
 #     already-parsed object — id_context/minted_ids must parse it, not just search its raw text. ---

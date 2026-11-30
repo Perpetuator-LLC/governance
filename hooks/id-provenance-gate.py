@@ -258,7 +258,7 @@ ID_CONTEXT_KEYS = {"comment_id"}
 COMMENT_PROSE_RX = re.compile(r"(?<![A-Za-z0-9_])comment\s+(\d{3,7})(?![A-Za-z0-9_])", re.IGNORECASE)
 
 
-# governance#452 gap 1: how close a cited comment id may sit to one a create call actually minted
+# gap 1: how close a cited comment id may sit to one a create call actually minted
 # before it is treated as a guess, not a citation — two observed cases both guessed within single
 # digits of the real id. Widened past that for margin: a guess landing on some OTHER already-settled
 # comment's id within this window is still a guess at what the next id would be, not a citation of
@@ -326,14 +326,27 @@ def _is_assistant_authored(obj):
 
 
 def _is_compaction_summary(obj):
-    """True for the harness's OWN auto-generated synopsis of earlier turns — never something a tool
-    returned or a person typed, so never provenance either, however closely it may happen to quote
-    text that WAS once provenance. Covers a dedicated `type: "summary"` line and a `type: "user"` line
-    the harness marks `isCompactSummary: true` (a summary wrapped the same way a real user turn is)."""
+    """True for the harness's OWN auto-generated synopsis of earlier turns, or any OTHER line that is
+    not something a tool returned or a person (or peer) actually sent — never provenance, however
+    closely it may happen to quote text that WAS once provenance. Covers a dedicated `type: "summary"`
+    line and a `type: "user"` line the harness marks `isCompactSummary: true` (a summary wrapped the
+    same way a real user turn is).
+
+    coa SEND-BACK c202763 (governance PR #470): a blanket `type: "attachment"` exclusion was a
+    regression against main — a `queued_command` attachment is how a SUBAGENT's finished result (a
+    task notification) and a PEER's own message both reach this session, and the commit that added
+    this check already says "a human (or peer) actually typed" counts as provenance. That IS
+    provenance, not a synopsis. A `type: "attachment"` line is excluded now ONLY when it is not that
+    shape — an image paste, a file, or any other attachment with no `queued_command` marker — so the
+    one real case coa measured is kept, and everything else stays excluded exactly as before."""
     if not isinstance(obj, dict):
         return False
-    if obj.get("type") in ("summary", "attachment"):
+    if obj.get("type") == "summary":
         return True
+    if obj.get("type") == "attachment":
+        attachment = obj.get("attachment")
+        kind = attachment.get("type") if isinstance(attachment, dict) else None
+        return kind != "queued_command"
     if obj.get("isCompactSummary") is True:
         return True
     message = obj.get("message")
@@ -512,7 +525,7 @@ def main():
     if user_prompt:
         id_context.update(m.group(1) for m in COMMENT_PROSE_RX.finditer(user_prompt))
 
-    # governance#452 gap 2: the bounded tail read can push an id minted far earlier in a long session
+    # gap 2: the bounded tail read can push an id minted far earlier in a long session
     # outside the window it searches — refusing it as if never minted at all. Paid only as a FALLBACK,
     # the first time the bounded read fails to find an id: a full, unbounded re-parse of the whole
     # file, memoized so a second refusal-bound id in the same call does not pay for it twice.
