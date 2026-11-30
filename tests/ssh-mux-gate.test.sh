@@ -1,39 +1,42 @@
 #!/usr/bin/env bash
-# tests/ssh-mux-gate.test.sh — bash-safety-gate's SSH-multiplexing check (governance#433), r5: an
-# ALLOWLIST that fails closed (coa DIRECTION c201616, cisa's confirming ruling c201620).
+# tests/ssh-mux-gate.test.sh — bash-safety-gate's SSH-multiplexing check: an ALLOWLIST that fails
+# closed.
 #
-# Three denylist rounds (cisa c189241, coa c201426, cisa c201456, cisa c201553, coa c201611) each
-# closed the forms the LAST verdict named and the next gate found more — bundled short flags, an
-# absolute path, a subshell, a leading VAR=value, a wrapper word, $(...)/backtick substitutions,
-# reserved words (if/then/for/do/!), rsync -e/--rsh, a mis-typed flag character ssh's own getopt
-# would still accept. Shell grammar is open-ended; a denylist can never converge. r5 replaces all of
-# it: anything mentioning ssh/scp/sftp/rsync's remote-shell flag/GIT_SSH*/core.sshCommand is refused
-# UNLESS the whole command is a plain &&/;-joined sequence of calls each EXACTLY shaped
+# Several denylist rounds, each closing the forms the last verdict named and the next gate finding
+# more — bundled short flags, an absolute path, a subshell, a leading VAR=value, a wrapper word,
+# $(...)/backtick substitutions, reserved words (if/then/for/do/!), rsync -e/--rsh, a mis-typed flag
+# character ssh's own getopt would still accept — showed shell grammar is open-ended; a denylist can
+# never converge. This hook replaces all of it: anything mentioning ssh/scp/sftp/rsync's remote-shell
+# flag/GIT_SSH*/core.sshCommand is refused UNLESS the whole command is a plain &&/;-joined sequence of
+# calls each EXACTLY shaped
 #   ssh [-o key=value]... <host> [<remote command>]
 # with a short fixed -o-key allowlist and ControlPath=none mandatory. Parse doubt — a wrapper, a
 # substitution, a pipe, a reserved word, scp/sftp, rsync -e/--rsh, GIT_SSH*/core.sshCommand of ANY
 # shape — is refused by construction: this hook never tries to locate or classify what caused it.
 #
-# This hook is defence in depth, never the control (cisa c201620): OpenSSH gives command-line options
-# PRECEDENCE over ~/.ssh/config, so ControlMaster no / ControlPath none there is only a DEFAULT an
-# agent's own command line can still override. `sshd MaxSessions 1` (an operator setting, applied as
-# IaC, checked read-only with `sshd -T`) caps only CONCURRENT channels on one connection — it closes the PARALLEL
-# ride, never a SEQUENTIAL one: a master a ControlPersist duration keeps alive after its first session
-# ends can still carry the next session, touch-free, for any process running as that user. Closing
-# THAT is the CLIENT's own `ControlMaster no` (or at least `ControlPersist no`) in owner-run tooling for
-# presence-gated hosts — never an agent's own command line, which this hook already restricts to
-# `ControlPath=none`. That setting alone is enough: with no persisting master configured there, nothing
-# exists for a later call to reuse. Pending an operator decision, not yet applied everywhere.
-# sshd's own `UnusedConnectionTimeout` adds EXTRA defence on top, against a client that
-# ignores that config — but it exists only on OpenSSH >= 9.2; on an older sshd the option is absent,
-# and the client setting above is the ONLY control. `ControlMaster`/`ControlPersist` are CLIENT-only
-# options — `sshd_config(5)` has neither keyword, so no server-side `Match` block can set them (cisa
-# SEND-BACK c202331, correcting this file's own prior wording of exactly that claim).
+# This hook is a BEST-EFFORT TRIPWIRE, never the control: it is pure text matching with no subprocess
+# and no `ssh -G` evaluation, so it can only refuse a mention spelled plainly enough to recognise — a
+# command word assembled by quoting or escaping (s''sh, "ss"h, s\sh), indirection through a variable,
+# function, alias or eval, or another tool reaching the same host without the word "ssh" appearing at
+# all (scp/sftp/rsync -e wrapped the same way, a git remote already configured over ssh, an ansible
+# connection plugin) are none of them caught here. The controls that hold regardless are the CLIENT's
+# own `ControlMaster no` (and `ControlPersist no`) in owner-run tooling for presence-gated hosts — the
+# owner's own decision, holding once applied — and the presence gate on the key itself. `sshd
+# MaxSessions 1` (an operator setting, applied as IaC, checked read-only with `sshd -T`) caps only
+# CONCURRENT channels on one connection — it closes the PARALLEL ride, never a SEQUENTIAL one: a
+# master a ControlPersist duration keeps alive after its first session ends can still carry the next
+# session, touch-free, for any process running as that user. Closing THAT is the client's own
+# `ControlMaster no` above — never an agent's own command line, which this hook already restricts to
+# `ControlPath=none`. sshd's own `UnusedConnectionTimeout` adds EXTRA defence on top of the client
+# setting, against a client that ignores that config — but it exists only on OpenSSH >= 9.2; on an
+# older sshd the client setting is the ONLY control for the sequential case. `ControlMaster`/
+# `ControlPersist` are CLIENT-only options — `sshd_config(5)` has neither keyword, so no server-side
+# `Match` block can set them.
 #
 # A DELIBERATE trade, not a defect: a command that merely MENTIONS "ssh" with no actual invocation
-# (`echo "use ssh -M"`, `git log --grep ssh`, `env | grep ssh`) is now also refused. coa withdrew r4's
-# own `echo` ALLOW control on exactly this basis (c201611): "a false deny on an echo is acceptable, a
-# bypass is not." No test below expects any such mention to be allowed.
+# (`echo "use ssh -M"`, `git log --grep ssh`, `env | grep ssh`) is now also refused, with no exception
+# carved out for an innocuous mention: "a false deny on an echo is acceptable, a bypass is not." No
+# test below expects any such mention to be allowed.
 
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -111,7 +114,7 @@ check_blocked 'ssh -o host' "a trailing -o with nothing after it at all"
 check_blocked 'ssh -oControlPath=none host' "-o attached to its value in one token: not the exact '-o key=value' shape"
 check_blocked 'ssh -O ControlPath=none host' "-O (capital) is ssh's own control-command flag, never -o: refused"
 
-echo "── ssh-mux-gate: governance#433 D1 — ssh restarts option parsing AFTER the host"
+echo "── ssh-mux-gate: ssh restarts option parsing AFTER the host"
 check_blocked 'ssh -o ControlPath=none host -M -S /x' "D1: -M/-S placed right after the host could still be read as ssh's own flags"
 check_blocked 'ssh -o ControlPath=none host -F /tmp/cfg' "D1: -F right after the host, same reasoning"
 check_allowed 'ssh -o ControlPath=none host ls -la' "D1 control: a genuine non-flag word (ls) starts the remote command; -la after it is never re-scrutinised"
