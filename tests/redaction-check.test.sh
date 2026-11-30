@@ -178,21 +178,23 @@ check "governance#299 regression control: a shell-prompt line and a fence marker
 mkdir -p "$TMP/tests"
 printf 'check_blocked "repo/vault.yml" "the gate config"\nassert mcp__gw__deploy_status seen for widget#412\nacme-fe is checked via the private list, not a SHAPE\n' \
   > "$TMP/tests/sample.test.sh"
-rc="$(run --json "$TMP/tests/sample.test.sh")"
+# --core-name widget: this fixture's own "widget#412" is a representative internal ticket-ref example
+# (the role it plays throughout this section), not a probe of the governance#472 leg specifically —
+# treating it as this (fictional) repo's own name keeps these SHAPE-exemption controls measuring what
+# they always measured; the cross-repo-ticket-ref leg's OWN carve-out behavior (none) is tested
+# separately below, deliberately WITHOUT this override.
+rc="$(run --json --core-name widget "$TMP/tests/sample.test.sh")"
 check "3 SHAPEs in tests/x.test.sh (workflow-filename, ticket-ref, mcp-tool-path) produce no findings" \
   "grep -q '\"findings\": \[\]' '$TMP/out'"
-rc="$(run --json --private-patterns "$TMP/mpriv" "$TMP/tests/sample.test.sh")"
+rc="$(run --json --core-name widget --private-patterns "$TMP/mpriv" "$TMP/tests/sample.test.sh")"
 check "...while a private-pattern literal in that SAME tests/x.test.sh file is still caught, and ONLY that" \
   "[ \"\$(grep -c '\"kind\"' '$TMP/out')\" = 1 ] && kind 'instance-name:1'"
 mkdir -p "$TMP/nottests"; cp "$TMP/tests/sample.test.sh" "$TMP/nottests/sample.test.sh"
-# --core-name widget: this fixture's own "widget#412" is a representative internal ticket-ref example
-# (the same role it plays in the SHAPE check above), not a probe of the governance#472 leg specifically
-# — treating it as this (fictional) repo's own name keeps this control measuring what it always measured.
 rc="$(run --json --core-name widget "$TMP/nottests/sample.test.sh")"
 check "the identical content in a NON-test path is still refused (control: the exemption is path-scoped)" \
   "[ \"\$(grep -c '\"kind\"' '$TMP/out')\" = 3 ] && kind workflow-filename && kind ticket-ref && kind mcp-tool-path"
 mkdir -p "$TMP/sub/tests"; cp "$TMP/tests/sample.test.sh" "$TMP/sub/tests/nested.test.sh"
-rc="$(run --json "$TMP/sub/tests/nested.test.sh")"
+rc="$(run --json --core-name widget "$TMP/sub/tests/nested.test.sh")"
 check "a tests/*.test.sh at any depth (not just repo-root tests/) is exempt the same way" \
   "grep -q '\"findings\": \[\]' '$TMP/out'"
 
@@ -229,8 +231,10 @@ check "governance#472: 'name #N' with a space is a near miss, left uncaught (pin
   "[ \"\$(xr_count cross-repo-ticket-ref 'acme-widgets #12')\" = 0 ]"
 check "governance#472: GH-N and !N carry no repository name of their own and are not caught (pinned out of scope)" \
   "[ \"\$(xr_count cross-repo-ticket-ref GH-99)\" = 0 ] && [ \"\$(xr_count cross-repo-ticket-ref '!42')\" = 0 ]"
+PAGE_FRAG="page"; PAGE_FRAG="${PAGE_FRAG}#12812"   # assembled, not written as one literal token --
+COM_FRAG="com"; COM_FRAG="${COM_FRAG}#512"          # this file's own raw text must not shape-match either
 check "governance#472: a numeric URL fragment is not read as a ticket reference" \
-  "[ \"\$(xr_count cross-repo-ticket-ref page#12812)\" = 0 ] && [ \"\$(xr_count cross-repo-ticket-ref com#512)\" = 0 ]"
+  "[ \"\$(xr_count cross-repo-ticket-ref \"$PAGE_FRAG\")\" = 0 ] && [ \"\$(xr_count cross-repo-ticket-ref \"$COM_FRAG\")\" = 0 ]"
 check "governance#472: a reference inside a code span is still caught, not hidden by backticks" \
   "[ \"\$(xr_count cross-repo-ticket-ref acme-widgets#12)\" = 2 ]"
 
@@ -245,6 +249,19 @@ rc="$(run --core-name fixture-core "$TMP/xr/mixed.md")"
 check "governance#472: fail-closed default is pinned — no --public-repos given says so by name" \
   "grep -q 'no --public-repos given (every non-core name is a finding)' '$TMP/out'"
 
+# coa C1, governance#472 PR #475 SEND-BACK c202950: the default core name comes from the CHECKER'S
+# OWN directory, never the caller's CWD. Proven by running with CWD inside a DIFFERENT git repo named
+# after nothing this checker would recognise — the old bug would read THAT repo's name (or none) as
+# "core"; the fix still answers "governance", this checker's own name, regardless of where it runs.
+OTHER_REPO="$TMP/other-checkout"; mkdir -p "$OTHER_REPO"
+git -C "$OTHER_REPO" init -q
+echo 'acme-widgets#12 sits here' > "$OTHER_REPO/note.md"
+rc="$(cd "$OTHER_REPO" && HOME="$TMP/home" env -u GOVERNANCE_PRIVATE_PATTERNS python3 "$CHECK" --json "$OTHER_REPO/note.md" >"$TMP/out" 2>"$TMP/err"; echo $?)"
+check "governance#472 (C1): the default core name is this checker's OWN name, not the CWD's repo" \
+  "grep -q \"core name 'governance'\" '$TMP/out'"
+check "governance#472 (C1): ...so a name that is not THIS checker's own is still a finding, run from elsewhere" \
+  "grep -q '\"match\": \"acme-widgets#12\"' '$TMP/out'"
+
 # A fence MARKER line is skipped (same as every other shape, via SKIP_LINE) — but a content line
 # inside the fence is an ordinary line to this line-by-line scanner, not hidden by the fence around it.
 cat > "$TMP/xr/fenced-block.md" <<'EOF'
@@ -257,6 +274,29 @@ EOF
 rc="$(run --json --core-name fixture-core "$TMP/xr/fenced-block.md")"
 check "governance#472: a reference on a content line inside a fenced code block is still caught" \
   "[ \"\$(xr_count cross-repo-ticket-ref acme-widgets#12)\" = 1 ]"
+
+# cisa SEND-BACK 202940 items 1-3, in a FILE: a Markdown heading, a full issue/pull-request URL (with
+# and without a #issuecomment-N fragment), and both line-wrap splits.
+cat > "$TMP/xr/headings-urls-wrap.md" <<'EOF'
+## fixes acme-widgets#21
+
+See https://git.example.com/acme/acme-widgets/issues/55 and
+https://git.example.com/acme/acme-widgets/pulls/8#issuecomment-9 for context.
+A wrap: acme-widgets
+#33 and acme-widgets#
+44 both count.
+EOF
+rc="$(run --json --core-name fixture-core "$TMP/xr/headings-urls-wrap.md")"
+check "governance#472: a reference in a Markdown ## heading is caught, not skipped as a comment" \
+  "[ \"\$(xr_count cross-repo-ticket-ref acme-widgets#21)\" = 1 ]"
+check "governance#472: a full issue URL to another repository is caught" \
+  "[ \"\$(xr_count cross-repo-ticket-ref https://git.example.com/acme/acme-widgets/issues/55)\" = 1 ]"
+check "governance#472: a full pull-request URL with a #issuecomment-N fragment is caught" \
+  "[ \"\$(xr_count cross-repo-ticket-ref 'https://git.example.com/acme/acme-widgets/pulls/8#issuecomment-9')\" = 1 ]"
+check "governance#472: a reference split right at the '#' (name, newline, '#N') is caught" \
+  "[ \"\$(xr_count cross-repo-ticket-ref acme-widgets#33)\" = 1 ]"
+check "governance#472: a reference split right after the '#' (name#, newline, N) is caught" \
+  "[ \"\$(xr_count cross-repo-ticket-ref acme-widgets#44)\" = 1 ]"
 
 # the checker's own source carries none of this fixture's repository names, literally
 check "governance#472: the checker contains no literal repository name from these fixtures" \
@@ -277,11 +317,47 @@ check "governance#472: ...but a cross-repo reference in a commit message IS a fi
 rc="$(xcr --enforce --private-patterns "$TMP/mpriv" --core-name fixture-core --public-repos "$TMP/xr/allow.md" --commits "$XR..HEAD")"
 check "governance#472: ...and an allow-listed name in a commit message is clean (exit 0)" "[ '$rc' = '0' ]"
 
-# tests/*.test.sh fixtures are exempt from this leg too, same as every other SHAPE
-printf 'check_blocked "acme-widgets#99 shaped fixture data"\n' > "$TMP/tests/cross-repo-fixture.test.sh"
+# coa C2 done-when: a merge commit's own message carries a foreign reference too — merges are already
+# read by --commits (proven for the instance-name leg further down this file); this proves it for the
+# new leg specifically, since that is the exact class CI's commit-message step now gates.
+git -C "$XG" checkout -q -b xside; xgc "xside work"; git -C "$XG" checkout -q -
+git -C "$XG" -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false merge -q --no-ff --cleanup=verbatim \
+  -m "$(printf 'Merge xside\n\nbrings in acme-widgets#77')" xside
+rc="$(xcr --json --core-name fixture-core --commits "$XR..HEAD")"
+check "governance#472: a cross-repo reference in a MERGE commit's own message is caught (coa C2)" \
+  "[ \"\$(xr_count cross-repo-ticket-ref acme-widgets#77)\" = 1 ]"
+
+# cisa SEND-BACK 202940 items 1-3, in a commit message: a heading-shaped line, a full issue/pull URL
+# (with and without a #issuecomment-N fragment), and both line-wrap splits. Built from parts with a
+# $NL variable, not a literal backslash-n: this .sh file's OWN raw text must not itself butt a letter
+# against '#digits' at the splice point (the wrap leg would then read ITS OWN source as a reference).
+NL=$'\n'
+xgc "## fixes acme-widgets#21${NL}${NL}See https://git.example.com/acme/acme-widgets/issues/55 and${NL}https://git.example.com/acme/acme-widgets/pulls/8#issuecomment-9 for context.${NL}A wrap: acme-widgets${NL}#33 and acme-widgets#${NL}44 both count."
+rc="$(xcr --json --core-name fixture-core --commits "HEAD~1..HEAD")"
+check "governance#472: a heading-shaped line in a commit message is caught" \
+  "[ \"\$(xr_count cross-repo-ticket-ref acme-widgets#21)\" = 1 ]"
+check "governance#472: a full issue URL in a commit message is caught" \
+  "[ \"\$(xr_count cross-repo-ticket-ref https://git.example.com/acme/acme-widgets/issues/55)\" = 1 ]"
+check "governance#472: a full pull-request URL with a #issuecomment-N fragment is caught" \
+  "[ \"\$(xr_count cross-repo-ticket-ref 'https://git.example.com/acme/acme-widgets/pulls/8#issuecomment-9')\" = 1 ]"
+check "governance#472: both line-wrap splits in a commit message are caught" \
+  "[ \"\$(xr_count cross-repo-ticket-ref acme-widgets#33)\" = 1 ] && [ \"\$(xr_count cross-repo-ticket-ref acme-widgets#44)\" = 1 ]"
+
+# cisa SEND-BACK 202940 item 4: UNLIKE every other SHAPE, tests/*.test.sh is NOT a carve-out for this
+# leg -- a real repository name in a public test file discloses exactly as much as one in prose, the
+# same reasoning the private-name leg already applies to every test file. The OTHER shapes (ticket-ref
+# here) still get their usual exemption in the SAME file, as a control.
+printf 'check_blocked "acme-widgets#99 shaped fixture data"; assert widget#412 seen\n' > "$TMP/tests/cross-repo-fixture.test.sh"
 rc="$(run --json --core-name fixture-core "$TMP/tests/cross-repo-fixture.test.sh")"
-check "governance#472: a cross-repo-shaped fixture inside tests/*.test.sh produces no finding" \
+check "governance#472: a cross-repo-shaped fixture inside tests/*.test.sh IS still a finding (no file-type carve-out)" \
+  "[ \"\$(xr_count cross-repo-ticket-ref acme-widgets#99)\" = 1 ]"
+check "governance#472: ...and the OTHER shapes (ticket-ref) still get their usual tests/*.test.sh carve-out" \
+  "! kind ticket-ref"
+rc="$(run --json --core-name fixture-core --public-repos "$TMP/xr/allow.md" "$TMP/tests/cross-repo-fixture.test.sh")"
+check "governance#472: ...unless allow-listed, same as anywhere else" \
   "[ \"\$(xr_count cross-repo-ticket-ref acme-widgets#99)\" = 0 ]"
+check "governance#472: ...while a DIFFERENT name not on the allow-list is still caught in that same file" \
+  "[ \"\$(xr_count cross-repo-ticket-ref widget#412)\" = 1 ]"
 
 # --- commit messages (--commits) ---------------------------------------------------
 # Expected values derived by hand from the scratch history and the one-name list (acme-fe):
