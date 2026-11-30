@@ -163,13 +163,103 @@ rc="$(run --json --private-patterns "$TMP/mpriv" "$TMP/tests/sample.test.sh")"
 check "...while a private-pattern literal in that SAME tests/x.test.sh file is still caught, and ONLY that" \
   "[ \"\$(grep -c '\"kind\"' '$TMP/out')\" = 1 ] && kind 'instance-name:1'"
 mkdir -p "$TMP/nottests"; cp "$TMP/tests/sample.test.sh" "$TMP/nottests/sample.test.sh"
-rc="$(run --json "$TMP/nottests/sample.test.sh")"
+# --core-name widget: this fixture's own "widget#412" is a representative internal ticket-ref example
+# (the same role it plays in the SHAPE check above), not a probe of the governance#472 leg specifically
+# — treating it as this (fictional) repo's own name keeps this control measuring what it always measured.
+rc="$(run --json --core-name widget "$TMP/nottests/sample.test.sh")"
 check "the identical content in a NON-test path is still refused (control: the exemption is path-scoped)" \
   "[ \"\$(grep -c '\"kind\"' '$TMP/out')\" = 3 ] && kind workflow-filename && kind ticket-ref && kind mcp-tool-path"
 mkdir -p "$TMP/sub/tests"; cp "$TMP/tests/sample.test.sh" "$TMP/sub/tests/nested.test.sh"
 rc="$(run --json "$TMP/sub/tests/nested.test.sh")"
 check "a tests/*.test.sh at any depth (not just repo-root tests/) is exempt the same way" \
   "grep -q '\"findings\": \[\]' '$TMP/out'"
+
+# --- governance#472: cross-repo-ticket-ref leg (a <repo>#N / owner/repo#N reference is a finding
+#     unless <repo> is the core's own name or is on the --public-repos allow-list — the gap that let
+#     a commit message disclose a private repository's ticket number on a pushed branch) -----------
+xr_count() {  # xr_count KIND MATCH -> how many findings in $TMP/out carry exactly this kind+match
+  python3 -c "
+import json
+d = json.load(open('$TMP/out'))
+print(sum(1 for f in d['findings'] if f['kind'] == '$1' and f['match'] == '$2'))
+"
+}
+mkdir -p "$TMP/xr"
+cat > "$TMP/xr/mixed.md" <<'EOF'
+Self-reference: fixture-core#5 is fine on its own.
+Cross-repo: acme-widgets#12 is not, nor is OWNER/Other-Repo#12 (case and an owner prefix both caught).
+A hyphenated, underscored, dotted name: my-repo_v2.x#7 is caught too.
+A space breaks it: acme-widgets #12 is a near miss, left uncaught (same decision as the ticket-ref shape).
+Not a ticket reference at all, no repository name of its own: GH-99 and !42.
+See https://example.com/docs/page#12812 and https://example.com#512 -- URL fragments, not refs.
+Still caught in a `code span`, not hidden by backticks: `acme-widgets#12`.
+EOF
+rc="$(run --json --core-name fixture-core "$TMP/xr/mixed.md")"
+check "governance#472: a self-reference (fixture-core#5) is clean under this leg" \
+  "[ \"\$(xr_count cross-repo-ticket-ref fixture-core#5)\" = 0 ]"
+check "governance#472: a bare cross-repo reference is a finding" \
+  "[ \"\$(xr_count cross-repo-ticket-ref acme-widgets#12)\" = 2 ]"
+check "governance#472: an owner-prefixed, mixed-case reference is a finding too" \
+  "[ \"\$(xr_count cross-repo-ticket-ref OWNER/Other-Repo#12)\" = 1 ]"
+check "governance#472: a name with -, _ and . is still matched" \
+  "[ \"\$(xr_count cross-repo-ticket-ref my-repo_v2.x#7)\" = 1 ]"
+check "governance#472: 'name #N' with a space is a near miss, left uncaught (pinned, not a gap)" \
+  "[ \"\$(xr_count cross-repo-ticket-ref 'acme-widgets #12')\" = 0 ]"
+check "governance#472: GH-N and !N carry no repository name of their own and are not caught (pinned out of scope)" \
+  "[ \"\$(xr_count cross-repo-ticket-ref GH-99)\" = 0 ] && [ \"\$(xr_count cross-repo-ticket-ref '!42')\" = 0 ]"
+check "governance#472: a numeric URL fragment is not read as a ticket reference" \
+  "[ \"\$(xr_count cross-repo-ticket-ref page#12812)\" = 0 ] && [ \"\$(xr_count cross-repo-ticket-ref com#512)\" = 0 ]"
+check "governance#472: a reference inside a code span is still caught, not hidden by backticks" \
+  "[ \"\$(xr_count cross-repo-ticket-ref acme-widgets#12)\" = 2 ]"
+
+printf -- '```public-repos\nacme-widgets\n```\n' > "$TMP/xr/allow.md"
+rc="$(run --json --core-name fixture-core --public-repos "$TMP/xr/allow.md" "$TMP/xr/mixed.md")"
+check "governance#472: an allow-listed name (Markdown-fenced \`\`\`public-repos, same shape as the private list) is clean" \
+  "[ \"\$(xr_count cross-repo-ticket-ref acme-widgets#12)\" = 0 ]"
+check "governance#472: ...while a DIFFERENT name not on the allow-list is still caught" \
+  "[ \"\$(xr_count cross-repo-ticket-ref my-repo_v2.x#7)\" = 1 ] && [ \"\$(xr_count cross-repo-ticket-ref OWNER/Other-Repo#12)\" = 1 ]"
+
+rc="$(run --core-name fixture-core "$TMP/xr/mixed.md")"
+check "governance#472: fail-closed default is pinned — no --public-repos given says so by name" \
+  "grep -q 'no --public-repos given (every non-core name is a finding)' '$TMP/out'"
+
+# A fence MARKER line is skipped (same as every other shape, via SKIP_LINE) — but a content line
+# inside the fence is an ordinary line to this line-by-line scanner, not hidden by the fence around it.
+cat > "$TMP/xr/fenced-block.md" <<'EOF'
+Some prose.
+
+```
+acme-widgets#12 sits on its own content line, inside a fenced code block.
+```
+EOF
+rc="$(run --json --core-name fixture-core "$TMP/xr/fenced-block.md")"
+check "governance#472: a reference on a content line inside a fenced code block is still caught" \
+  "[ \"\$(xr_count cross-repo-ticket-ref acme-widgets#12)\" = 1 ]"
+
+# the checker's own source carries none of this fixture's repository names, literally
+check "governance#472: the checker contains no literal repository name from these fixtures" \
+  "! grep -qE 'acme-widgets|fixture-core|Other-Repo' '$CHECK'"
+
+# the leg also runs over commit messages, not just files — a SEPARATE scratch repo, so its own
+# commit count never disturbs the pre-existing --commits assertions further down this file.
+XG="$TMP/xg"; git init -q "$XG"
+xgc() { git -C "$XG" -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false commit -q --allow-empty --cleanup=verbatim -m "$1"; }
+xgc "root"; XR=$(git -C "$XG" rev-parse HEAD)
+xgc "$(printf 'fix thing\n\nfixes fixture-core#9 and also mentions acme-widgets#3')"
+xcr() { (cd "$XG" && run "$@"); }
+rc="$(xcr --json --core-name fixture-core --commits "$XR..HEAD")"
+check "governance#472: a commit message may still cite its own ticket (fixture-core#9 is clean)" \
+  "[ \"\$(xr_count cross-repo-ticket-ref fixture-core#9)\" = 0 ]"
+check "governance#472: ...but a cross-repo reference in a commit message IS a finding (the PR 438 gap)" \
+  "[ \"\$(xr_count cross-repo-ticket-ref acme-widgets#3)\" = 1 ]"
+rc="$(xcr --enforce --private-patterns "$TMP/mpriv" --core-name fixture-core --public-repos "$TMP/xr/allow.md" --commits "$XR..HEAD")"
+check "governance#472: ...and an allow-listed name in a commit message is clean (exit 0)" "[ '$rc' = '0' ]"
+
+# tests/*.test.sh fixtures are exempt from this leg too, same as every other SHAPE
+printf 'check_blocked "acme-widgets#99 shaped fixture data"\n' > "$TMP/tests/cross-repo-fixture.test.sh"
+rc="$(run --json --core-name fixture-core "$TMP/tests/cross-repo-fixture.test.sh")"
+check "governance#472: a cross-repo-shaped fixture inside tests/*.test.sh produces no finding" \
+  "[ \"\$(xr_count cross-repo-ticket-ref acme-widgets#99)\" = 0 ]"
 
 # --- commit messages (--commits) ---------------------------------------------------
 # Expected values derived by hand from the scratch history and the one-name list (acme-fe):
@@ -192,7 +282,9 @@ gc "$(printf 'tidy\n\n# carried over from acme-fe')"; C5=$(git -C "$G" rev-parse
 git -C "$G" checkout -q -b side; gc "side work"; git -C "$G" checkout -q -
 git -C "$G" -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false merge -q --no-ff --cleanup=verbatim \
   -m "$(printf 'Merge side\n\nInitiated-By: acme-fe lane')" side
-cr() { (cd "$G" && run "$@"); }
+# --core-name widget: c1's "widget#12" is this fixture's representative internal-ticket example (the
+# comment above has called it that since before governance#472 existed) — not a probe of the new leg.
+cr() { (cd "$G" && run --core-name widget "$@"); }
 rc="$(cr --json --private-patterns "$TMP/mpriv" --commits "$R..HEAD")"
 check "root..HEAD: 7 commit messages scanned, report-only exit 0" \
   "[ '$rc' = '0' ] && grep -q '\"commits_scanned\": 7' '$TMP/out'"
