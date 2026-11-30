@@ -433,6 +433,30 @@ check "...and beta's canary never reaches the (refused) bundle" \
   "! grep -rq BETA-SECRET-CANARY '$TMP/seed-symlink-engagement' 2>/dev/null"
 rm "$ADAPTER3/engagements/alpha"
 
+# coa SEND-BACK c203141 on PR #476, finding L1: layer_files()'s own top-level prune removes
+# "engagements" from `dirs` BEFORE the per-subdirectory symlink check runs, so a symlinked
+# engagements/ DIRECTORY ITSELF (not a name beneath it) was never checked there — and
+# os.path.islink(adapter/engagements/alpha) only asks whether "alpha" is a link, silently resolving
+# "engagements" first, so it missed this too. A whole OTHER adapter tree's engagements/ now stands in
+# for this one's; --engagement alpha reads that OTHER tree's alpha under this adapter's label.
+ANOTHER_ADAPTER="$TMP/another-adapter3"
+mkdir -p "$ANOTHER_ADAPTER/engagements/alpha"
+echo "OTHER-TREE-ENGAGEMENTS-CANARY" > "$ANOTHER_ADAPTER/engagements/alpha/notes.md"
+mv "$ADAPTER3/engagements" "$ADAPTER3/engagements.real"
+ln -s "$ANOTHER_ADAPTER/engagements" "$ADAPTER3/engagements"
+rc="$(gov render --target seed --out "$TMP/seed-symlink-engagements-dir" --core "$CORE3" --adapter "$ADAPTER3" \
+  --engagement alpha --audience 'org:acme-corp' )"
+check "KAT: engagements/ ITSELF a symlink (to another tree) is refused (exit 2), not read through" \
+  "[ '$rc' = '2' ] && grep -qi 'symlink' '$TMP/stderr'"
+check "...and the other tree's canary never reaches the (refused) bundle" \
+  "! grep -rq OTHER-TREE-ENGAGEMENTS-CANARY '$TMP/seed-symlink-engagements-dir' 2>/dev/null"
+rc="$(gov render --out "$TMP/out-symlink-engagements-dir.md" --core "$CORE3" --adapter "$ADAPTER3")"
+check "KAT: ...and the ORDINARY render still succeeds (engagements/ is never walked by it either way)" \
+  "[ '$rc' = '0' ]"
+check "...with the other tree's canary absent from that output too" \
+  "! grep -q OTHER-TREE-ENGAGEMENTS-CANARY '$TMP/out-symlink-engagements-dir.md' 2>/dev/null"
+rm "$ADAPTER3/engagements"; mv "$ADAPTER3/engagements.real" "$ADAPTER3/engagements"
+
 # repro (a): a symlinked .md file in the adapter's own SHARED tree (not engagement-scoped at all) —
 # every render of this adapter, with or without an engagement, reads through it.
 echo "OUTSIDE-FILE-CANARY" > "$TMP/outside-file.md"

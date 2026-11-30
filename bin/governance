@@ -232,6 +232,29 @@ def _refuse_unsafe_link(p):
                        "layer; refusing")
 
 
+def _refuse_unsafe_descendant(root, path):
+    """Refuse `path` if ANY component between `root` (exclusive) and `path` (inclusive) is a symlink
+    or a hard-linked file — coa SEND-BACK c203141 on PR #476: `_refuse_unsafe_link(path)` alone only
+    asks whether path's OWN final component is a link, silently resolving every component before it.
+    A symlinked `adapter/engagements` directory itself (not the engagement name beneath it) let
+    `seed_layers`/`seed_source_layers` join through it and read a DIFFERENT tree's content under this
+    adapter's label — `os.path.islink()` on the full joined path never saw it, because the leaf
+    ("alpha") genuinely isn't a link; the directory it sits in, one level up, is. `root` itself is
+    never checked (an operator's own adapter checkout is the trusted boundary here, the same way
+    CORE/ADAPTER/LOCAL roots already are elsewhere in this file) — only what THIS code joins onto it,
+    checked one path component at a time from the root down."""
+    root = os.path.normpath(root)
+    rel = os.path.relpath(path, root)
+    if rel == os.curdir or rel.startswith(os.pardir + os.sep) or rel == os.pardir:
+        return
+    accum = root
+    for part in rel.split(os.sep):
+        if not part or part == os.curdir:
+            continue
+        accum = os.path.join(accum, part)
+        _refuse_unsafe_link(accum)
+
+
 def layer_files(path):
     _refuse_unsafe_link(path)
     if os.path.isfile(path):
@@ -346,6 +369,7 @@ def seed_layers(core, adapters, engagements):
         for i, adapter in enumerate(adapters, 1):
             eng_dir = os.path.join(adapter, SEED_ENGAGEMENTS_DIR, name)
             if os.path.isdir(eng_dir):
+                _refuse_unsafe_descendant(adapter, eng_dir)
                 layers.append((f"{adapter_label(i, n)} · engagement:{name}", eng_dir))
     return layers
 
@@ -377,11 +401,14 @@ def seed_source_layers(core, adapters, engagements, filename):
     candidates = [("core", os.path.join(core, SEED_SOURCES_DIR, filename))]
     candidates += [(adapter_label(i, n), os.path.join(p, SEED_SOURCES_DIR, filename))
                    for i, p in enumerate(adapters, 1)]
+    result = [(label, p) for label, p in candidates if os.path.isfile(p)]
     for name in sorted(engagements):
         for i, adapter in enumerate(adapters, 1):
-            candidates.append((f"{adapter_label(i, n)} · engagement:{name}",
-                               os.path.join(adapter, SEED_ENGAGEMENTS_DIR, name, SEED_SOURCES_DIR, filename)))
-    return [(label, p) for label, p in candidates if os.path.isfile(p)]
+            p = os.path.join(adapter, SEED_ENGAGEMENTS_DIR, name, SEED_SOURCES_DIR, filename)
+            if os.path.isfile(p):
+                _refuse_unsafe_descendant(adapter, p)
+                result.append((f"{adapter_label(i, n)} · engagement:{name}", p))
+    return result
 
 
 def seed_map(core, adapters, engagements):
