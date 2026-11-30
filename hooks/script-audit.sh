@@ -10,12 +10,12 @@
 # Covers shell (bash/sh/zsh/dash + source/.), python (python/python2/python3), and node, plus direct
 # execution in COMMAND position (argv[0] of a simple command: `./x`, `../x`, or a recognizable file
 # *.sh *.py *.js *.mjs *.cjs *.ts). An argument such as `wc -l ./creds.ini` or `cp ./x.sh /y` is not
-# executed, so it is never a candidate (governance#274: that heuristic copied credential files).
+# executed, so it is never a candidate (an argument-based heuristic once copied credential files).
 #
 # A command WRAPPER (`env`, `timeout`, `nohup`, `time`, `exec`, `nice`, `command`, `builtin`, `xargs`,
 # `sudo`, `stdbuf`) keeps command position through its own flags/option-arguments and any leading
 # `env`-style VAR=val, so `timeout 5 ./x.sh` and `nohup ./x.sh` still arm/capture the real target
-# (governance#274 cisa c200079: narrowing to the command word alone, with no wrapper allowance, had
+# (security review: narrowing to the command word alone, with no wrapper allowance, had
 # silently dropped audit coverage for exactly the long-running-script forms agents use most).
 #
 # Contract:
@@ -26,13 +26,13 @@
 #   - Best-effort: file-based scripts only. Inline heredocs (`bash <<EOF … EOF`) are already fully
 #     present in the command string, so they need no capture here.
 #
-# Secrets (governance#274): the content of a `source`/`.` target (dotenv files are sourced, not run)
+# Secrets: the content of a `source`/`.` target (dotenv files are sourced, not run)
 # and of any file whose name is on the credential list (.env*, .envrc, *.pem, *.key, id_*, *secret*,
 # *token*, credentials*, .netrc, ~/.ssh/, ~/.aws/ ...) is NEVER copied. Its record holds only
 # path + sha256 + size.
 #
 # Log: ~/.claude/audit/scripts.log  (local-only, never transmitted). Dir 700, log and .1 are 600
-# (umask 077; a chmod on every run fixes older 644 files). Retention, per the governance#274 rulings:
+# (umask 077; a chmod on every run fixes older 644 files). Retention rules:
 #   - rotate to .1 when the log is over 5MB, OR its FIRST entry's timestamp is over 30 days old
 #     (not mtime: every append refreshes it). A log with content whose first timestamp is missing or
 #     unparseable rotates (fail closed). An empty or whitespace-only log never rotates.
@@ -40,7 +40,7 @@
 #   - .1 is deleted once its mtime is over 30 days old (it is never written after rotation), checked
 #     on EVERY invocation, including one that logs nothing.
 #
-# bash 3.2 (governance#284): the agent hosts this hook actually runs on include macOS, whose
+# bash 3.2: the agent hosts this hook actually runs on include macOS, whose
 # /bin/bash is 3.2 (frozen there by Apple over the GPLv3 relicense). Nothing below uses `declare -A`
 # (associative arrays) or `${var,,}`/`${var^^}` (case-conversion expansion) — both bash-4.0-only —
 # since either one breaks capture for every candidate, on every interpreter form, the instant the
@@ -52,7 +52,7 @@ AUDIT_DIR="$HOME/.claude/audit"
 LOG="$AUDIT_DIR/scripts.log"
 MAX_AGE_S=2592000   # 30 days
 
-# .1 age cap: runs on every invocation, before any early exit (governance#274 c100156). One stat.
+# .1 age cap: runs on every invocation, before any early exit. One stat.
 if [[ -f "$LOG.1" ]] && [[ -n "$(find "$LOG.1" -maxdepth 0 -mmin +$((MAX_AGE_S / 60)) 2>/dev/null)" ]]; then
   rm -f "$LOG.1" 2>/dev/null
 fi
@@ -108,7 +108,7 @@ cmd=$(tool_field "$input" .tool_input.command .toolInput.command)
 # command position; redirections (< >) are flattened to spaces.
 #
 # `cand_src[]` is a plain indexed array, parallel to `candidates[]` by position (1 = this candidate
-# came from source/'.', hash-only): no associative array anywhere in this hook (governance#284).
+# came from source/'.', hash-only): no associative array anywhere in this hook (bash 3.2).
 #
 # A WRAPPER word (env, timeout, nohup, time, exec, nice, command, builtin, xargs, sudo, stdbuf) does
 # not itself occupy command position: `wrap` names the current wrapper (if any) while still looking
@@ -200,7 +200,7 @@ done
 # script stored under a `secrets/` or `credentials/` DIRECTORY, which is the likeliest place for an
 # inline secret to live, and exactly what write-safety-gate already refuses to let an agent WRITE).
 # Plus the dotfiles and extra shapes that hook doesn't cover. Lowercased with `tr`, not `${var,,}`
-# (bash-4-only, governance#284).
+# (bash-4-only; this hook must run on bash 3.2).
 is_secret_path() {
   local p
   p=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
@@ -287,7 +287,7 @@ ts=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)
 # distinct "a.sh" as already seen — the padding spaces around one logged entry line up with the
 # padding spaces around a different, shorter one. An indexed array with per-element `==` has no
 # string to bleed across entries like that; bash 3.2 has indexed arrays, only `declare -A` is the
-# bash-4 feature (governance#284).
+# bash-4 feature.
 seen=()
 for i in "${!candidates[@]}"; do
   f="${candidates[$i]}"
