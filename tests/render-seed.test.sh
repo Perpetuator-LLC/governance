@@ -405,6 +405,63 @@ rc="$(gov render --target seed --out "$TMP/seed-aud2" --core "$CORE2" --adapter 
   --engagement acme --audience 'org:..' )"
 check "KAT: audience org:.. (a path-traversal shape) is refused" "[ '$rc' = '2' ]"
 
+# --- cisa 202861, coa SEND-BACK on PR #473: symlinks and hard links read another engagement's or
+#     another path's content into a bundle under the wrong label — a link has no engagement of its
+#     own, so an ordinary walk that reads through it reads whatever it actually points at. Refuse
+#     both outright (fail closed), rather than resolve-and-confine (see bin/governance's own comment
+#     on _refuse_unsafe_link for why: a confinement check adds exactly the subtlety this fix exists
+#     to avoid). Every KAT here builds a FRESH core/adapter pair so these fixtures never interact with
+#     the ones above. ----------------------------------------------------------------------------
+CORE3="$TMP/core3"; ADAPTER3="$TMP/adapter3"
+mkdir -p "$CORE3" "$ADAPTER3/engagements/beta"
+cat > "$CORE3/AGENTS.md" <<'DOC'
+# Core
+DOC
+cat > "$ADAPTER3/AGENTS.md" <<'DOC'
+# Adapter
+DOC
+echo "BETA-SECRET-CANARY" > "$ADAPTER3/engagements/beta/notes.md"
+
+# repro (b): a symlinked engagement directory (alpha -> beta) — requesting "alpha" must not read
+# beta's content under alpha's label.
+ln -s "$ADAPTER3/engagements/beta" "$ADAPTER3/engagements/alpha"
+rc="$(gov render --target seed --out "$TMP/seed-symlink-engagement" --core "$CORE3" --adapter "$ADAPTER3" \
+  --engagement alpha --audience 'org:acme-corp' )"
+check "KAT: a symlinked engagement directory (alpha -> beta) is refused (exit 2), not read as alpha" \
+  "[ '$rc' = '2' ] && grep -qi 'symlink' '$TMP/stderr'"
+check "...and beta's canary never reaches the (refused) bundle" \
+  "! grep -rq BETA-SECRET-CANARY '$TMP/seed-symlink-engagement' 2>/dev/null"
+rm "$ADAPTER3/engagements/alpha"
+
+# repro (a): a symlinked .md file in the adapter's own SHARED tree (not engagement-scoped at all) —
+# every render of this adapter, with or without an engagement, reads through it.
+echo "OUTSIDE-FILE-CANARY" > "$TMP/outside-file.md"
+ln -s "$TMP/outside-file.md" "$ADAPTER3/shared-link.md"
+rc="$(gov render --target seed --out "$TMP/seed-symlink-file" --core "$CORE3" --adapter "$ADAPTER3" --audience public)"
+check "KAT: a symlinked .md file in an adapter's shared tree is refused (exit 2)" \
+  "[ '$rc' = '2' ] && grep -qi 'symlink' '$TMP/stderr'"
+check "...and the outside file's canary never reaches the (refused) bundle" \
+  "! grep -rq OUTSIDE-FILE-CANARY '$TMP/seed-symlink-file' 2>/dev/null"
+rc="$(gov render --out "$TMP/out-symlink.md" --core "$CORE3" --adapter "$ADAPTER3")"
+check "KAT: the ORDINARY render (shares the same walk) is refused on the same symlink" \
+  "[ '$rc' = '2' ] && grep -qi 'symlink' '$TMP/stderr'"
+rm "$ADAPTER3/shared-link.md"
+
+# hard link: a regular file with more than one directory entry has no separate target to confine —
+# the only honest defence is to refuse it outright, for the bundle AND the ordinary render alike.
+ln "$TMP/outside-file.md" "$ADAPTER3/hardlinked.md"
+rc="$(gov render --target seed --out "$TMP/seed-hardlink" --core "$CORE3" --adapter "$ADAPTER3" --audience public)"
+check "KAT: a hard-linked .md file (nlink > 1) is refused (exit 2) for the bundle" \
+  "[ '$rc' = '2' ] && grep -qi 'hard link' '$TMP/stderr'"
+rc="$(gov render --out "$TMP/out-hardlink.md" --core "$CORE3" --adapter "$ADAPTER3")"
+check "KAT: ...and for the ORDINARY render too" "[ '$rc' = '2' ] && grep -qi 'hard link' '$TMP/stderr'"
+rm "$ADAPTER3/hardlinked.md"
+
+# control: with neither link present, this exact fixture renders cleanly — the refusals above are
+# the link, not some other defect in a freshly-built fixture.
+rc="$(gov render --target seed --out "$TMP/seed-clean-control" --core "$CORE3" --adapter "$ADAPTER3" --audience public)"
+check "control: the same adapter with no link at all renders cleanly (exit 0)" "[ '$rc' = '0' ]"
+
 echo
 echo "  $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
