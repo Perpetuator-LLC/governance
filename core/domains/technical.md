@@ -1636,6 +1636,44 @@ batch. There the pull request is the batch, and this rule adds nothing.
 - **Refresh is not rewrite.** Refreshing brings the default branch in. It never force-pushes over
   commits another seat may have read or based work on.
 
+## CI cost is paid once per fold, not once per feeder — a held feeder's own run can be lint-only
+
+**A feeder being folded into a batch does not need to re-pay the batch's cost on its own push.** The
+full suite is expensive by design — sharing that cost across many changes is the batch's whole
+purpose — so running it again on every feeder that will only ever be read through the fold just pays
+for a run nobody acts on alone. While a feeder is held, its own push can run something cheap instead
+(lint, a hook's own static legs): fast enough to run on every push without becoming the cost the batch
+exists to avoid.
+
+**The condition the saving depends on, stated precisely: the feeder stays held, and the fold's own run
+tests the EXACT tree that lands — not an earlier, since-rebased approximation of it.** One case does
+not have that guarantee, and needs the full suite on its OWN push, because no later fold run will ever
+cover it:
+
+- **A feeder that can be merged on its own** — a hotfix, or a branch going to a different release or a
+  different reviewer — has no later fold run to catch what lint-only misses. Skipping its full suite
+  is not deferring the cost to the fold; nothing ever pays it.
+
+**A second gap can look like the same mirror case, and is not: the remedy for it is never on the
+feeder's own push.** If the fold rebases or squashes onto a newer default branch after its own CI run,
+or a leg lands outside the fold entirely, the tree the forge actually ships was never the one that run
+tested — whatever commit paid for a full run, it is not the commit that landed. Running the full suite
+on the feeder's OWN push does not close this gap: that tests the feeder's pre-fold code, which is not
+the tree that ships, so the full run would be real and still miss the thing that needed catching. The
+remedy sits on the FOLD, not the feeder: re-run the full suite on the exact tree about to land,
+after any rebase or squash, before it merges.
+
+| Feeder's own push | Lint-only | Full suite required |
+|---|---|---|
+| Held; folds into a batch whose own run will re-test this exact code | ✓ | |
+| Mergeable on its own (hotfix, separate release, separate reviewer) | | ✓ |
+
+**This is the other half of the rule above.** *One long-lived integration branch per worker* says a
+feature branch folded into the stream carries no full CI run of its own; this names what runs on it
+instead, the one case where "its own push" turns out to be the only run its code will ever get — where
+lint-only was never a deferral, just a gap — and the neighbouring gap that looks like a second instance
+of it but isn't, because no feeder-side push can ever close it.
+
 ## "Read the integration branch, never compute it" — the read returns a LIST, and selecting from it is the hard half
 
 **A rule that says READ rather than COMPUTE has not finished until it says how to SELECT.** Listing
