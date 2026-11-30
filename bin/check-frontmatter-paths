@@ -234,7 +234,7 @@ def self_test():
             ("root is named in the report", r["roots"][0]["root"] == os.path.abspath(d)),
         ]
         # KNOWN-NEGATIVE: a NESTED CHECKOUT (worktree) is excluded from the walk entirely
-        # (governance#456/#458) — a dead reference living there must never inflate `failing`, and the
+        # — a dead reference living there must never inflate `failing`, and the
         # exclusion itself must be visible in the report, not a silently shrinking denominator.
         wt = os.path.join(d, ".claude", "worktrees", "agent-fake123")
         os.makedirs(wt)
@@ -538,7 +538,7 @@ def main():
     print("  of which CROSS-VAULT (resolved via an --alias): %d" % len(r["cross_vault"]))
     print("baselined known-bad : %d%s" % (r["baselined"],
           ("  ⚠️ %d of the baseline is UNEXPLAINED" % unexplained) if unexplained else ""))
-    # governance#60 c73664: these two are NOT in r["failing"] (that's the path-value residual
+    # c73664: these two are NOT in r["failing"] (that's the path-value residual
     # only) — they reach only the exit code, below. The old labels claimed "counted as FAILING",
     # which the FAILING number then contradicted by not moving when one was fixed. Say what's
     # actually true instead of what would be tidier.

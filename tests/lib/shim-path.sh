@@ -6,7 +6,7 @@
 #
 # ⚠️ WRAPPERS, NEVER LINKS, AND NEVER THE WHOLE PATH. The first version linked every entry of every
 # PATH directory. Git for Windows without native symlinks makes `ln -s` COPY, so each run copied all of
-# PATH (System32 included, ~450 MB) and filled the disk (governance#280). A wrapper is one line and the
+# PATH (System32 included, ~450 MB) and filled the disk. A wrapper is one line and the
 # same on every OS; the tool list is closed, so a run writes a few dozen small files.
 #
 # A tool the hooks start to call must be added to SHIM_TOOLS, or the restricted legs run without it.
