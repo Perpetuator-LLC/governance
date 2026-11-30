@@ -1224,13 +1224,37 @@ def governance_md_text(old, keys, block):
     return "---\n" + with_keys(fm, keys) + "---\n" + with_block(rest, block)
 
 
-def pointer_block(core, adapter_ref, role):
+def home_relative(p, home):
+    """`p`, written as `~/...` when it sits under THIS INVOCATION's `--home`, else unchanged.
+
+    The managed block is a shared file, read through git on every machine that
+    mounts the vault. A bare absolute path bakes in ONE machine's home directory, so each machine's
+    own render disagrees with every other's — two machines alternately "fix" the same line back to
+    their own home, and the timer commits the flip as a change. `~` is resolved at READ time by
+    whoever consumes the pointer (a shell, `os.path.expanduser`), so the rendered TEXT is the same
+    on every machine whose core clone sits under its own home, and a plain string comparison (no
+    special-cased equivalence needed) sees no drift between them.
+
+    Compared against `--home`, never `os.path.expanduser("~")` directly: this process's own
+    environment `$HOME` is not necessarily the home the invocation names (`reconcile --home X` for
+    a home other than the caller's own, as a test or an admin task does), and the pointer must name
+    THAT home's `~`, not whichever one the running process happens to have.
+    """
+    home = os.path.realpath(home)
+    rp = os.path.realpath(p)
+    if rp == home or rp.startswith(home + os.sep):
+        rel = os.path.relpath(rp, home)
+        return "~" if rel == "." else os.path.join("~", rel)
+    return p   # outside $HOME (a shared, non-home clone): the absolute path is the only derivable one
+
+
+def pointer_block(core, adapter_ref, role, home):
     return "\n".join([
         MARK_BEGIN,
         "This vault is governed by a layered instruction set. Only this block and the frontmatter keys",
         "`type`, `canonical_home`, `adapter` and `role` are managed; edit anything else freely.",
         "",
-        f"- core: `{core}` — the public `governance` repository (CORE), a pinned clone; never edit it in place",
+        f"- core: `{home_relative(core, home)}` — the public `governance` repository (CORE), a pinned clone; never edit it in place",
         f"- adapter: `{adapter_ref}` — the organisation's layer (ADAPTER), inside its vault, tracked by git",
         f"- this vault's role: `{role}`" + (" — it carries the adapter" if role == "adapter" else " — it carries a pointer to it"),
         "- render: `bin/governance reconcile --home \"$HOME\"` (in the core clone) rebuilds every harness home",
@@ -1343,7 +1367,7 @@ def cmd_reconcile(a):
             # read as "fixed" while the file grew a second, confusing block instead of being refused.
             report(f"vault {gp}", "refused", f"`{MARK_BEGIN}` has no matching `{MARK_END}` — fix or remove it by hand")
         else:
-            ensure_text(f"vault {gp}", gp, governance_md_text(gov_old, keys, pointer_block(m["core"], ref, role)))
+            ensure_text(f"vault {gp}", gp, governance_md_text(gov_old, keys, pointer_block(m["core"], ref, role, home)))
         cp = os.path.join(vp, CLAUDE_MD)
         old = read_text(cp)
         n = sum(1 for line in (old or "").split("\n") if line.strip() == IMPORT_LINE)
