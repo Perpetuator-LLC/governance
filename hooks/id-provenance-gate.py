@@ -184,7 +184,7 @@ def id_variants(kind, raw_id):
     matches inside the full "#issuecomment-" anchor, it just no longer REQUIRES the "#" to be the
     character right before the match.
 
-    The bare digits are deliberately NOT a variant here (coa SEND-BACK on PR #435, c189239): they are
+    The bare digits are deliberately NOT a variant here (coa SEND-BACK c189239): they are
     checked separately, against `id_context` only (see `bare_digits` and `read_transcript` below), not
     against the whole flattened transcript — a port, a run id, a byte count or a token count sharing
     the same digits must never count as the comment id being "seen".
@@ -242,7 +242,7 @@ def body_text(fields, tool_input):
 
 
 # The ONLY JSON keys whose number a bare "c<N>"/"issuecomment-<N>" citation may match (coa SEND-BACK
-# on PR #435, c189239): walking every number leaf as searchable text, as a prior version of this file
+# c189239): walking every number leaf as searchable text, as a prior version of this file
 # did, let a made-up comment id pass whenever its digits merely coincided with a port, a run id, a
 # byte count or a token count anywhere in the transcript — none of those name a comment. "comment_id"
 # is the field name a forge comment-creation tool mints this id under in its own return value. "id"
@@ -305,7 +305,22 @@ def _is_comment_object(obj):
 # the identical citation, and the gate's own denial becomes the citation's provenance. Checked on the
 # text itself, not on which wrapper carries it, because that wrapper is not something this gate can
 # enumerate completely (coa's own finding 1: a denial can arrive attached to more than one shape).
-DENIAL_ECHO_PREFIX = "BLOCKED:"
+# A refusal of this gate can land in the transcript wrapped by the harness ("PreToolUse:<tool> hook
+# error: [command hook N]: BLOCKED: cites '<id>' ..."), written twice on one line (the is_error
+# tool_result and a top-level `toolUseResult`), or bare when the hook is run by hand in a shell. In
+# every case only the cited-id TOKEN is removed, wherever it appears: the rest of the leaf (a
+# command's other output, a report that quotes the refusal and also reports a real SHA) is still
+# provenance. An id inside the token is by definition one this gate refused. The shape comes from
+# the message this file emits, `BLOCKED: cites {raw_id!r}` (or `BLOCKED: cites a placeholder id
+# ({id!r})`): every id kind it knows holds no quote or backslash, so repr always single-quotes it.
+# The token is the literal text, an optional placeholder lead-in, a single quote, a run of characters
+# that are not a quote or whitespace, and an optional closing quote (a truncated echo lacks it).
+DENIAL_TOKEN_RX = re.compile(r"BLOCKED: cites (?:a placeholder id \()?'[^'\s]*'?")
+
+
+def _strip_denial_ids(text):
+    """Return `text` with every refusal-cites token removed."""
+    return DENIAL_TOKEN_RX.sub("BLOCKED: cites", text)
 
 
 def _is_assistant_authored(obj):
@@ -332,7 +347,7 @@ def _is_compaction_summary(obj):
     line and a `type: "user"` line the harness marks `isCompactSummary: true` (a summary wrapped the
     same way a real user turn is).
 
-    coa SEND-BACK c202763 (governance PR #470): a blanket `type: "attachment"` exclusion was a
+    coa SEND-BACK c202763 (an earlier PR): a blanket `type: "attachment"` exclusion was a
     regression against main — a `queued_command` attachment is how a SUBAGENT's finished result (a
     task notification) and a PEER's own message both reach this session, and the commit that added
     this check already says "a human (or peer) actually typed" counts as provenance. That IS
@@ -366,16 +381,17 @@ def _walk_leaves(obj, id_context=None, minted_ids=None):
     `{"type": "text", "text": "…"}` block, not as a parsed object — so an id-bearing key living inside
     that payload (a `comment_id`, an `id` beside a `body`) was never reached at all, leaving
     `id_context`/`minted_ids` empty in production even though every KAT built on a hand-written,
-    already-parsed stub passed. A leaf that begins with this gate's OWN denial text (`BLOCKED: …`) is
-    skipped entirely, text and any JSON it might parse as alike — a retried call's prior refusal, if
-    echoed back anywhere in the transcript, must never become its own provenance.
+    already-parsed stub passed. In a leaf that starts with this gate's OWN
+    denial text (`BLOCKED: …`), or holds `hook error:` followed later by it, only the cited-id token
+    is removed (text and any JSON it parses as alike) and the rest of the leaf is kept — a retried
+    call's prior refusal, if echoed back anywhere in the transcript, must never become its own
+    provenance, but output that merely quotes a refusal still carries its other ids.
 
     A dict marked `is_error` (the real shape a FAILED tool call's result carries) is skipped whole:
     its own content may just echo back whatever the agent's call supplied, which proves nothing was
     actually seen or minted by anything other than the agent itself."""
     if isinstance(obj, str):
-        if obj.startswith(DENIAL_ECHO_PREFIX):
-            return
+        obj = _strip_denial_ids(obj)
         yield obj
         try:
             parsed = json.loads(obj)
