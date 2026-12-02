@@ -55,6 +55,7 @@ ID SHAPES extracted from the OUTGOING body (never from the transcript — the tr
 searched, not parsed for ids):
   - a forge comment anchor:  #issuecomment-<digits>
   - a short comment form:    c<digits>        (a house convention: "c76292")
+  - a worded comment form:   comment <digits> (4+ digits, any case: "comment 76292")
   - a state-card anchor:     #i=<token>       (a uuid, or a bare placeholder)
   - a commit sha:            a bare 7-40 hex-digit run, word-bounded
 
@@ -89,6 +90,7 @@ FENCE_RX = re.compile(r"```.*?```", re.DOTALL)
 ID_PATTERNS = [
     ("issuecomment", re.compile(r"#issuecomment-(\d+)")),
     ("short-comment", re.compile(r"(?<![A-Za-z0-9_])c(\d{3,7})(?![A-Za-z0-9_])")),
+    ("worded-comment", re.compile(r"(?i)(?<![A-Za-z0-9_])comment\s+(\d{4,9})(?![A-Za-z0-9_])")),
     ("card-anchor", re.compile(r"#i=([0-9a-fA-F-]{8,36})")),
     ("commit-sha", re.compile(r"(?<![A-Za-z0-9_])([0-9a-f]{7,40})(?![A-Za-z0-9_])")),
 ]
@@ -182,6 +184,9 @@ def id_variants(kind, raw_id):
         return {raw_id, f"issuecomment-{digits}", f"#issuecomment-{digits}"}
     if kind == "issuecomment":
         return {raw_id, f"c{digits}"}
+    if kind == "worded-comment":
+        # a forge tool result carries the bare number ("comment_id": 76292) or the anchor
+        return {digits, f"c{digits}", f"issuecomment-{digits}"}
     return {raw_id}
 
 

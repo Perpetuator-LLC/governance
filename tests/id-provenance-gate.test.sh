@@ -99,6 +99,21 @@ out=$(run_gate mcp__perpetuator__gitea_comment_on_issue comment "see 0bf5a69 for
 [[ $rc -eq 2 ]] && pass "a 7-hex string found only MID-WORD inside a longer SHA (not at its start) is refused" \
   || fail "a mid-word hex substring was wrongly allowed as a SHA prefix (rc=$rc): $out"
 
+# --- 1w. a WORDED comment id ("comment 210033"): allowed when a forge tool result returned that
+#     number, refused when it is a neighbouring guess (2026-12-02: a DM sent in the same batch
+#     as the post cited "comment 210036"; the post returned 210033, and no pattern saw the worded form) ---
+T1w="$TMP/t1w.jsonl"
+mktranscript "$T1w" '{"type":"tool_result","content":"{\"success\": true, \"comment_id\": 210033, \"issue_number\": 1183}"}'
+out=$(run_gate SendMessage message "the verdict is comment 210033 on the ticket" "$T1w"); rc=$?
+[[ $rc -eq 0 ]] && pass "worded comment id returned by an earlier tool result: allowed" \
+  || fail "worded comment id that WAS returned earlier got refused: $out"
+out=$(run_gate SendMessage message "the verdict is Comment 210036 on the ticket" "$T1w"); rc=$?
+[[ $rc -eq 2 ]] && pass "worded comment id never returned (a guessed neighbour): refused" \
+  || fail "a guessed worded comment id was allowed (rc=$rc): $out"
+out=$(run_gate SendMessage message "see comment 12 above" "$T1w"); rc=$?
+[[ $rc -eq 0 ]] && pass "a short number after 'comment' (under 4 digits) is not an id: allowed" \
+  || fail "a 2-digit 'comment 12' was treated as an id (rc=$rc): $out"
+
 # --- 2. the SAME id with no earlier occurrence is refused ---
 T2="$TMP/t2.jsonl"
 mktranscript "$T2" '{"type":"tool_result","content":"unrelated"}'
