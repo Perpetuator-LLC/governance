@@ -175,14 +175,43 @@ def id_variants(kind, raw_id):
     convention (c76292) and a forge's own anchor (#issuecomment-76292) can name the same comment; a
     literal string match on raw_id alone misses that every time one form was minted and the other is
     what got cited, which is the common case (a tool result returns the forge's full anchor, a human
-    or an earlier turn writes the short form back)."""
+    or an earlier turn writes the short form back).
+
+    The anchor is searched WITHOUT its "#": a forge URL always puts the issue number right before it
+    (".../issues/787#issuecomment-165925"), so a left bound tested on "#" always sees a digit there
+    and a URL a tool just returned could never match itself. Bounded on "issuecomment-" instead, the
+    left neighbour is the "#" (or a line start), which is never alphanumeric — so the bare form still
+    matches inside the full "#issuecomment-" anchor, it just no longer REQUIRES the "#" to be the
+    character right before the match.
+
+    The bare digits are deliberately NOT a variant here (coa SEND-BACK c189239): they are
+    checked separately, against `id_context` only (see `bare_digits` and `read_transcript` below), not
+    against the whole flattened transcript — a port, a run id, a byte count or a token count sharing
+    the same digits must never count as the comment id being "seen".
+
+    A card anchor gets the SAME "#"-stripped treatment, for the same reason (coa SEND-BACK c201689,
+    finding 4): a state URL always puts something word-like right before it (".../state#i=<uuid>"),
+    so a left bound tested on "#" sees that word character, not the "#" itself, and a URL a tool just
+    returned could never match itself. Bounded on "i=" instead, the left neighbour is the "#" (or a
+    line start), which is never alphanumeric."""
     digits = re.search(r"\d+", raw_id)
     digits = digits.group(0) if digits else ""
-    if kind == "short-comment":
-        return {raw_id, f"issuecomment-{digits}", f"#issuecomment-{digits}"}
-    if kind == "issuecomment":
-        return {raw_id, f"c{digits}"}
+    if kind in ("short-comment", "issuecomment"):
+        return {f"c{digits}", f"issuecomment-{digits}"}
+    if kind == "card-anchor":
+        m = re.search(r"#i=(.+)", raw_id)
+        return {raw_id, f"i={m.group(1)}"} if m else {raw_id}
     return {raw_id}
+
+
+def bare_digits(kind, raw_id):
+    """The digit string to look up in `id_context`, or None when this kind never accepts a bare
+    number (a commit-sha's "digits" would be its own hex run with no letters removed, which already
+    matches far too broadly on its own; a card-anchor's token is not numeric)."""
+    if kind not in ("short-comment", "issuecomment"):
+        return None
+    m = re.search(r"\d+", raw_id)
+    return m.group(0) if m else None
 
 
 def _contains_bounded(haystack, needle, right_boundary=True):
@@ -212,23 +241,233 @@ def body_text(fields, tool_input):
     return "\n".join(parts)
 
 
-def read_transcript(path):
-    """Concatenate every string value from every JSON line in the transcript. Best-effort: a line
-    that doesn't parse is skipped, never fatal — the transcript is a log, not a contract.
+# The ONLY JSON keys whose number a bare "c<N>"/"issuecomment-<N>" citation may match (coa SEND-BACK
+# c189239): walking every number leaf as searchable text, as a prior version of this file
+# did, let a made-up comment id pass whenever its digits merely coincided with a port, a run id, a
+# byte count or a token count anywhere in the transcript — none of those name a comment. "comment_id"
+# is the field name a forge comment-creation tool mints this id under in its own return value. "id"
+# counts only inside a dict that is ITSELF a single forge comment object — recognised by also carrying
+# a "body" key (the shape a forge comment-LISTING tool returns one of per comment) — so an unrelated
+# object's own "id" field (an issue, a PR, a package) never qualifies.
+ID_CONTEXT_KEYS = {"comment_id"}
 
-    Bounded to the last MAX_TRANSCRIPT_READ_BYTES of the file (a tail read, binary-seek so the byte
-    offset is unambiguous): the first line after the seek is dropped unconditionally, since the seek
-    almost certainly landed inside it, not at its start."""
+# The prose form of the same id-bearing context: a human or an earlier turn writing "comment 165925"
+# out in words, rather than the short "c165925" convention or a JSON field. Bounded on both sides so
+# it cannot start or end mid-word; "comment" itself is case-insensitive the way the rest of a reply
+# would be typed.
+COMMENT_PROSE_RX = re.compile(r"(?<![A-Za-z0-9_])comment\s+(\d{3,7})(?![A-Za-z0-9_])", re.IGNORECASE)
+
+
+# gap 1: how close a cited comment id may sit to one a create call actually minted
+# before it is treated as a guess, not a citation — two observed cases both guessed within single
+# digits of the real id. Widened past that for margin: a guess landing on some OTHER already-settled
+# comment's id within this window is still a guess at what the next id would be, not a citation of
+# that other comment (nothing about either call names it).
+NEAR_MISS_WINDOW = 50
+
+
+def _near_minted_mismatch(digits, minted_ids):
+    """True when `digits` sits within NEAR_MISS_WINDOW of some id a comment-CREATE call actually
+    returned, but is not that id itself. In a busy repo, comment ids mint close together, and a
+    session has often already read a listing that holds the neighbouring ones — so a guess off by a
+    few can equal a real, DIFFERENT comment's id already in the transcript, and the plain provenance
+    check (proving the digits appear somewhere, not that they're what THIS call will get) passes it.
+
+    An EXACT match against a mint is never flagged — checked FIRST, against the whole set, before any
+    distance is computed (cisa SEND-BACK c201669): when two real creates land close together (two
+    comments posted minutes apart), the earlier code still walked every OTHER minted id looking for a
+    near miss even once it found digits itself sitting in the set, so citing one genuine mint got
+    refused merely for having a second genuine mint nearby. That's the ordinary, legitimate case this
+    gate exists to allow, never the guess this check exists to catch."""
+    if digits in minted_ids:
+        return False
+    try:
+        n = int(digits)
+    except ValueError:
+        return False
+    for minted in minted_ids:
+        try:
+            if abs(int(minted) - n) <= NEAR_MISS_WINDOW:
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+def _is_comment_object(obj):
+    return isinstance(obj, dict) and "id" in obj and "body" in obj
+
+
+# cisa SEND-BACK c201669 / coa SEND-BACK c201689: the hook's own refusal text ("BLOCKED: cites …")
+# can itself land back in the transcript, wherever a retried call's prior failure is echoed (a tool
+# result the harness marks is_error, or some other line carrying that text) — and that echo CONTAINS
+# the very id it refused. Counting it would turn one refusal into a working retry: deny once, resend
+# the identical citation, and the gate's own denial becomes the citation's provenance. Checked on the
+# text itself, not on which wrapper carries it, because that wrapper is not something this gate can
+# enumerate completely (coa's own finding 1: a denial can arrive attached to more than one shape).
+# A refusal of this gate can land in the transcript wrapped by the harness ("PreToolUse:<tool> hook
+# error: [command hook N]: BLOCKED: cites '<id>' ..."), written twice on one line (the is_error
+# tool_result and a top-level `toolUseResult`), or bare when the hook is run by hand in a shell. In
+# every case only the cited-id TOKEN is removed, wherever it appears: the rest of the leaf (a
+# command's other output, a report that quotes the refusal and also reports a real SHA) is still
+# provenance. An id inside the token is by definition one this gate refused. The shape comes from
+# the message this file emits, `BLOCKED: cites {raw_id!r}` (or `BLOCKED: cites a placeholder id
+# ({id!r})`): every id kind it knows holds no quote or backslash, so repr always single-quotes it.
+# The token is the literal text, an optional placeholder lead-in, a single quote, a run of characters
+# that are not a quote or whitespace, and an optional closing quote (a truncated echo lacks it).
+DENIAL_TOKEN_RX = re.compile(r"BLOCKED: cites (?:a placeholder id \()?'[^'\s]*'?")
+
+
+def _strip_denial_ids(text):
+    """Return `text` with every refusal-cites token removed."""
+    return DENIAL_TOKEN_RX.sub("BLOCKED: cites", text)
+
+
+def _is_assistant_authored(obj):
+    """True for a transcript LINE that is the model's own turn — never provenance. Two shapes carry
+    the same content: a LIVE assistant turn (`{"type": "assistant", ...}`, the shape a hand-written
+    test fixture already uses) and a REPLAYED one (coa's own measurement of a real session: the
+    harness re-sends every earlier assistant turn on a later request as `{"type": "api-request-blob",
+    "message": {"role": "assistant", ...}}` — 355 such lines in one 40 MB transcript). Filtering on
+    the outer `type` alone misses the second shape entirely; the signal that holds across both is the
+    MESSAGE's own role, so that is what this checks, with the outer `type` kept as a fallback for the
+    flatter shape a stub fixture (and no real transcript) ever writes."""
+    if not isinstance(obj, dict):
+        return False
+    if obj.get("type") == "assistant":
+        return True
+    message = obj.get("message")
+    return isinstance(message, dict) and message.get("role") == "assistant"
+
+
+def _is_compaction_summary(obj):
+    """True for the harness's OWN auto-generated synopsis of earlier turns, or any OTHER line that is
+    not something a tool returned or a person (or peer) actually sent — never provenance, however
+    closely it may happen to quote text that WAS once provenance. Covers a dedicated `type: "summary"`
+    line and a `type: "user"` line the harness marks `isCompactSummary: true` (a summary wrapped the
+    same way a real user turn is).
+
+    coa SEND-BACK c202763 (an earlier PR): a blanket `type: "attachment"` exclusion was a
+    regression against main — a `queued_command` attachment is how a SUBAGENT's finished result (a
+    task notification) and a PEER's own message both reach this session, and the commit that added
+    this check already says "a human (or peer) actually typed" counts as provenance. That IS
+    provenance, not a synopsis. A `type: "attachment"` line is excluded now ONLY when it is not that
+    shape — an image paste, a file, or any other attachment with no `queued_command` marker — so the
+    one real case coa measured is kept, and everything else stays excluded exactly as before."""
+    if not isinstance(obj, dict):
+        return False
+    if obj.get("type") == "summary":
+        return True
+    if obj.get("type") == "attachment":
+        attachment = obj.get("attachment")
+        kind = attachment.get("type") if isinstance(attachment, dict) else None
+        return kind != "queued_command"
+    if obj.get("isCompactSummary") is True:
+        return True
+    message = obj.get("message")
+    return isinstance(message, dict) and message.get("isCompactSummary") is True
+
+
+def _walk_leaves(obj, id_context=None, minted_ids=None):
+    """Yield every STRING leaf's text, depth-first — used for the textual id forms (c<N>,
+    issuecomment-<N>, a commit sha, a card anchor) and for the prose "comment NNN" context below.
+    Number leaves are never yielded as general searchable text (that was the bug: see ID_CONTEXT_KEYS
+    above) — instead, when `id_context` (a set) is given, a number found as the value of an id-bearing
+    KEY is added to it directly, in its decimal text form. `bool` is checked before `(int, float)`
+    because `bool` is a subclass of `int` in Python and `True`/`False` are never an id.
+
+    A STRING leaf that is ITSELF valid JSON is also parsed and walked recursively (coa SEND-BACK
+    c201689, finding 3): the real harness wraps a tool's JSON payload as a STRING inside a nested
+    `{"type": "text", "text": "…"}` block, not as a parsed object — so an id-bearing key living inside
+    that payload (a `comment_id`, an `id` beside a `body`) was never reached at all, leaving
+    `id_context`/`minted_ids` empty in production even though every KAT built on a hand-written,
+    already-parsed stub passed. In a leaf that starts with this gate's OWN
+    denial text (`BLOCKED: …`), or holds `hook error:` followed later by it, only the cited-id token
+    is removed (text and any JSON it parses as alike) and the rest of the leaf is kept — a retried
+    call's prior refusal, if echoed back anywhere in the transcript, must never become its own
+    provenance, but output that merely quotes a refusal still carries its other ids.
+
+    A dict marked `is_error` (the real shape a FAILED tool call's result carries) is skipped whole:
+    its own content may just echo back whatever the agent's call supplied, which proves nothing was
+    actually seen or minted by anything other than the agent itself."""
+    if isinstance(obj, str):
+        obj = _strip_denial_ids(obj)
+        yield obj
+        try:
+            parsed = json.loads(obj)
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, (dict, list)):
+            yield from _walk_leaves(parsed, id_context, minted_ids)
+    elif isinstance(obj, bool):
+        return
+    elif isinstance(obj, (int, float)):
+        return
+    elif isinstance(obj, dict):
+        if obj.get("is_error") is True:
+            return
+        is_comment = _is_comment_object(obj)
+        for k, v in obj.items():
+            if id_context is not None and isinstance(k, str):
+                key_l = k.lower()
+                is_mint_key = key_l in ID_CONTEXT_KEYS
+                if is_mint_key or (key_l == "id" and is_comment):
+                    val = None
+                    if isinstance(v, bool):
+                        pass
+                    elif isinstance(v, (int, float)):
+                        val = str(v)
+                    elif isinstance(v, str) and v.strip().isdigit():
+                        val = v.strip()
+                    if val is not None:
+                        id_context.add(val)
+                        if is_mint_key and minted_ids is not None:
+                            minted_ids.add(val)
+            yield from _walk_leaves(v, id_context, minted_ids)
+    elif isinstance(obj, list):
+        for v in obj:
+            yield from _walk_leaves(v, id_context, minted_ids)
+
+
+def read_transcript(path, bounded=True):
+    """-> (text, id_context, minted_ids) — text is every STRING leaf from every JSON line in the
+    transcript, each leaf and each line joined by a REAL newline; id_context is the set of digit
+    strings found either as the value of an id-bearing JSON key (see ID_CONTEXT_KEYS / _walk_leaves)
+    or in a "comment NNN" prose mention within that same text; minted_ids is the narrower subset
+    that came specifically from a comment-CREATE call's own return (the near-miss guard below). Returns
+    (None, None, None) on an unreadable file. Best-effort: a line that doesn't parse is skipped,
+    never fatal — the transcript is a log, not a contract.
+
+    Walking the parsed structure, rather than re-serializing the whole object with `json.dumps`,
+    matters for one reason: a tool's own multi-line output (`git ls-remote`, one ref per line) holds
+    a REAL newline before an id that starts a line. `json.dumps` re-encodes
+    that real newline as the two PRINTABLE characters `\\` and `n` — so the character immediately
+    before the id, in the text actually searched, is the letter "n", which IS alphanumeric, and the
+    left-boundary check in `_contains_bounded` silently refuses an id that plainly was present. Each
+    leaf's own text already has its real newlines restored by `json.loads` before this function ever
+    sees it; joining leaves (and lines) with an actual "\\n" character — never the two-character
+    escape — keeps that boundary genuine everywhere a tool's own output used one.
+
+    Bounded to the last MAX_TRANSCRIPT_READ_BYTES of the file by default (a tail read, binary-seek so
+    the byte offset is unambiguous): the first line after the seek is dropped unconditionally, since
+    the seek almost certainly landed inside it, not at its start. `bounded=False` reads the WHOLE file
+    instead — an id minted earlier than this window in a session whose transcript is far larger than
+    it (one observed case: ~89 MB) would otherwise be refused as if
+    never minted at all. Callers use this only as a FALLBACK, after the cheap bounded read has
+    already failed to find the id: the common case (an id within the window, which is most of them)
+    never pays for a second, full parse of the file."""
     try:
         size = os.path.getsize(path)
         with open(path, "rb") as fh:
-            if size > MAX_TRANSCRIPT_READ_BYTES:
+            if bounded and size > MAX_TRANSCRIPT_READ_BYTES:
                 fh.seek(size - MAX_TRANSCRIPT_READ_BYTES)
                 fh.readline()
             raw = fh.read()
     except OSError:
-        return None
+        return None, None, None
     chunks = []
+    id_context = set()
+    minted_ids = set()
     for line in raw.decode("utf-8", errors="replace").splitlines():
         line = line.strip()
         if not line:
@@ -237,8 +476,17 @@ def read_transcript(path):
             obj = json.loads(line)
         except ValueError:
             continue
-        chunks.append(json.dumps(obj))  # keep it simple: search the raw re-serialized line
-    return "\n".join(chunks)
+        # The model's own turn (prose or its own pending tool_use.input, live or replayed) and the
+        # harness's own compaction summary are never provenance — see _is_assistant_authored and
+        # _is_compaction_summary above for the shapes each one covers. A real tool_result and a real
+        # human prompt both arrive as a "user"-role entry (the Anthropic API sends a tool_result back
+        # that way), so excluding only these two keeps both of those, and excludes nothing else.
+        if _is_assistant_authored(obj) or _is_compaction_summary(obj):
+            continue
+        chunks.append("\n".join(_walk_leaves(obj, id_context, minted_ids)))
+    text = "\n".join(chunks)
+    id_context.update(m.group(1) for m in COMMENT_PROSE_RX.finditer(text))
+    return text, id_context, minted_ids
 
 
 def main():
@@ -284,19 +532,64 @@ def main():
     if not transcript_path:
         print("id-provenance-gate: not checking — no transcript_path in the hook payload", file=sys.stderr)
         return 0
-    transcript = read_transcript(transcript_path)
+    transcript, id_context, minted_ids = read_transcript(transcript_path)
     if transcript is None:
         print(f"id-provenance-gate: not checking — transcript unreadable at {transcript_path!r}", file=sys.stderr)
         return 0  # fails open: no transcript to check against is this gate's limitation, not a finding
 
     user_prompt = hook_input.get("prompt", "")  # the current turn's own user message, if the harness provides it
+    if user_prompt:
+        id_context.update(m.group(1) for m in COMMENT_PROSE_RX.finditer(user_prompt))
+
+    # gap 2: the bounded tail read can push an id minted far earlier in a long session
+    # outside the window it searches — refusing it as if never minted at all. Paid only as a FALLBACK,
+    # the first time the bounded read fails to find an id: a full, unbounded re-parse of the whole
+    # file, memoized so a second refusal-bound id in the same call does not pay for it twice.
+    full_scan_done = False
+    full_transcript = full_id_context = full_minted_ids = None
+
+    def full_scan():
+        nonlocal full_scan_done, full_transcript, full_id_context, full_minted_ids
+        if not full_scan_done:
+            full_scan_done = True
+            full_transcript, full_id_context, full_minted_ids = read_transcript(transcript_path, bounded=False)
+        return full_transcript, full_id_context, full_minted_ids
 
     for kind, raw_id in ids:
         variants = id_variants(kind, raw_id)
         right_boundary = kind != "commit-sha"  # a short SHA is a left-aligned PREFIX of a full one
-        if any(_contains_bounded(transcript, v, right_boundary) for v in variants) or (
+        digits = bare_digits(kind, raw_id)
+
+        found = any(_contains_bounded(transcript, v, right_boundary) for v in variants) or (
             user_prompt and any(_contains_bounded(user_prompt, v, right_boundary) for v in variants)
-        ):
+        )
+        if not found and digits is not None and digits in id_context:
+            found = True
+        all_minted = set(minted_ids)
+        if not found:
+            ft, fic, fmi = full_scan()
+            if ft is not None:
+                if any(_contains_bounded(ft, v, right_boundary) for v in variants) or (
+                    digits is not None and fic is not None and digits in fic
+                ):
+                    found = True
+                if fmi:
+                    all_minted |= fmi
+
+        if found and digits is not None and kind == "short-comment" \
+                and _near_minted_mismatch(digits, all_minted):
+            # A match elsewhere is not enough when the cited digits sit suspiciously close to an id a
+            # comment-create call actually minted, and aren't that id itself — a guess at the next id
+            # can coincidentally equal a different, already-settled comment's id and pass on that
+            # coincidence alone. Scoped to the bare "cN" form only (cisa SEND-BACK c201669): it is
+            # ONLY digits, with no further text to go on, so a near miss there really is ambiguous.
+            # The forge's own full anchor ("#issuecomment-N") is not — if that exact, non-numeric
+            # text appears, it is because the anchor really was seen, not a coincidental digit match,
+            # so a genuine "#issuecomment-N" citation of a comment a listing actually returned must
+            # never be vetoed merely for sitting near an unrelated mint.
+            found = False
+
+        if found:
             continue
         print(
             f"BLOCKED: cites {raw_id!r} ({kind}), which no earlier tool result or user message in "
