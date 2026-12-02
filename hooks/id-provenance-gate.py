@@ -68,20 +68,11 @@ HTML, such as an attribution footer, and is never a placeholder.
 FENCED CODE the body itself quotes (```...```) is stripped before extraction: a body illustrating or
 quoting example text is not making a live citation, and flagging it would teach the rule's own
 violators to stop reading the refusal.
-
-BOUNDED RE-READ: the harness can lag in flushing a tool result to the transcript file, so an id
-minted by the call that JUST answered may not be on disk yet when this hook reads it — a false
-refusal that passes on the next call. When an id is not found, the gate therefore sleeps
-REREAD_INTERVAL_S, re-reads the transcript and re-checks only the missing ids, until all are found
-(allow) or REREAD_BUDGET_S has elapsed (refuse as before). The common allow path (everything found on
-the first read) never sleeps, and placeholder refusals, which do not depend on the transcript, never
-wait. $ID_PROVENANCE_REREAD_BUDGET_S overrides the budget (tests shorten it).
 """
 import json
 import os
 import re
 import sys
-import time
 
 GATED_TOOLS_ENV = "GOVERNANCE_GATED_TOOLS"
 DEFAULT_GATED_TOOLS = os.path.join(os.path.expanduser("~"), ".governance", "gated-tools.json")
@@ -93,11 +84,6 @@ DEFAULT_GATED_TOOLS = os.path.join(os.path.expanduser("~"), ".governance", "gate
 # old id would need this raised. 10 MB is several thousand ordinary turns deep — widen it if a real
 # session shows a true citation falling outside the window.
 MAX_TRANSCRIPT_READ_BYTES = 10 * 1024 * 1024
-
-# Bounded re-read of the transcript for ids not found on the first read (a flush lag, see docstring).
-REREAD_BUDGET_ENV = "ID_PROVENANCE_REREAD_BUDGET_S"
-REREAD_BUDGET_S = 3.0
-REREAD_INTERVAL_S = 0.25
 
 FENCE_RX = re.compile(r"```.*?```", re.DOTALL)
 
@@ -310,33 +296,13 @@ def main():
 
     user_prompt = hook_input.get("prompt", "")  # the current turn's own user message, if the harness provides it
 
-    def missing_ids(candidates, text):
-        missing = []
-        for kind, raw_id in candidates:
-            variants = id_variants(kind, raw_id)
-            right_boundary = kind != "commit-sha"  # a short SHA is a left-aligned PREFIX of a full one
-            if any(_contains_bounded(text, v, right_boundary) for v in variants) or (
-                user_prompt and any(_contains_bounded(user_prompt, v, right_boundary) for v in variants)
-            ):
-                continue
-            missing.append((kind, raw_id))
-        return missing
-
-    ids_to_check = missing_ids(ids, transcript)
-    try:
-        budget = float(os.environ.get(REREAD_BUDGET_ENV, REREAD_BUDGET_S))
-    except ValueError:
-        budget = REREAD_BUDGET_S
-    deadline = time.monotonic() + budget
-    while ids_to_check and time.monotonic() < deadline:
-        time.sleep(min(REREAD_INTERVAL_S, max(0.0, deadline - time.monotonic())))
-        fresh = read_transcript(transcript_path)
-        if fresh is not None:
-            transcript = fresh
-        ids_to_check = missing_ids(ids_to_check, transcript)
-
-    if ids_to_check:
-        kind, raw_id = ids_to_check[0]
+    for kind, raw_id in ids:
+        variants = id_variants(kind, raw_id)
+        right_boundary = kind != "commit-sha"  # a short SHA is a left-aligned PREFIX of a full one
+        if any(_contains_bounded(transcript, v, right_boundary) for v in variants) or (
+            user_prompt and any(_contains_bounded(user_prompt, v, right_boundary) for v in variants)
+        ):
+            continue
         print(
             f"BLOCKED: cites {raw_id!r} ({kind}), which no earlier tool result or user message in "
             "this transcript contains — cite it after the call that mints it has answered.",
