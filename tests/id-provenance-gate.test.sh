@@ -35,6 +35,10 @@ cat > "$GATED" <<'JSON'
 }
 JSON
 
+# Keep the suite fast: every refusal path now waits out the re-read budget (default ~3 s). Tests
+# that exercise the budget itself set their own value (section 10).
+export ID_PROVENANCE_REREAD_BUDGET_S=0.3
+
 run_gate() {  # run_gate <tool_name> <field> <body> <transcript_file> [<user_prompt>] [<gated_list>]
   GOVERNANCE_GATED_TOOLS="${6:-$GATED}" python3 "$HOOK" <<EOF
 {"tool_name": "$1", "tool_input": {"$2": $(python3 -c 'import json,sys; print(json.dumps(sys.argv[1]))' "$3")}, "transcript_path": "$4", "prompt": $(python3 -c 'import json,sys; print(json.dumps(sys.argv[1] if len(sys.argv) > 1 else ""))' "${5:-}")}
@@ -275,6 +279,53 @@ out=$(run_gate mcp__perpetuator__gitea_comment_on_issue comment "see c76292 for 
   || fail "an empty gated-tool list wrongly blocked (rc=$rc): $out"
 [[ "$out" != *"not checking"* ]] && pass "an empty-but-valid gated-tool list ({}): no 'not checking' note — it WAS checked" \
   || fail "an empty gated-tool list ({}) wrongly printed 'not checking': $out"
+
+# --- 10. bounded re-read of an unflushed transcript tail (governance#414) ---
+# timed_gate <tool> <field> <body> <transcript> — runs ONLY the hook under a monotonic clock (so the
+# wrapper's own python start-ups are not counted) and prints "<rc> <elapsed_seconds>".
+timed_gate() {
+  GOVERNANCE_GATED_TOOLS="$GATED" python3 - "$HOOK" "$@" <<'PYT'
+import json, subprocess, sys, time
+hook, tool, field, body, tr = sys.argv[1:6]
+payload = json.dumps({"tool_name": tool, "tool_input": {field: body}, "transcript_path": tr})
+t0 = time.monotonic()
+p = subprocess.run([sys.executable, hook], input=payload, text=True, capture_output=True)
+print(p.returncode, "%.3f" % (time.monotonic() - t0))
+PYT
+}
+
+# 10a. the id lands in the transcript ~0.5 s AFTER the hook starts: allowed by the re-read
+T10A="$TMP/t10a.jsonl"
+mktranscript "$T10A" '{"type":"tool_result","content":"unrelated"}'
+( sleep 0.5; printf '%s\n' '{"type":"tool_result","content":"comment posted: https://forge/x/issues/9#issuecomment-410001"}' >> "$T10A" ) &
+read -r rc el <<<"$(ID_PROVENANCE_REREAD_BUDGET_S=3 timed_gate gitea_comment_on_issue comment "see c410001 for context" "$T10A")"
+wait
+[[ $rc -eq 0 ]] && pass "an id flushed to the transcript shortly after the hook starts: allowed by the re-read" \
+  || fail "an id flushed late was refused despite the re-read (rc=$rc, ${el}s)"
+
+# 10b. a never-minted neighbour of a real id still refuses, and only within the (shortened) budget
+T10B="$TMP/t10b.jsonl"
+mktranscript "$T10B" '{"type":"tool_result","content":"{\"comment_id\": 210083}"}'
+read -r rc el <<<"$(ID_PROVENANCE_REREAD_BUDGET_S=1 timed_gate gitea_comment_on_issue comment "see comment 210084" "$T10B")"
+[[ $rc -eq 2 ]] && pass "a never-minted neighbour id is still refused after the re-read budget" \
+  || fail "a never-minted neighbour id was not refused (rc=$rc)"
+python3 -c 'import sys; sys.exit(0 if 0.9 <= float(sys.argv[1]) < 2.0 else 1)' "$el" \
+  && pass "the refusal waited out the budget and no longer (${el}s for a 1 s budget)" \
+  || fail "refusal elapsed ${el}s, expected about the 1 s budget"
+
+# 10c. a placeholder refuses at once: transcript-independent, no waiting, even with the default budget
+T10C="$TMP/t10c.jsonl"
+mktranscript "$T10C" '{"type":"tool_result","content":"unrelated"}'
+read -r rc el <<<"$(ID_PROVENANCE_REREAD_BUDGET_S=3 timed_gate SendMessage message "see #i=PENDING" "$T10C")"
+[[ $rc -eq 2 ]] && python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) < 1.0 else 1)' "$el" \
+  && pass "a placeholder refuses immediately, without the re-read wait (${el}s)" \
+  || fail "a placeholder was slow or not refused (rc=$rc, ${el}s)"
+
+# 10d. an id already present is allowed without any sleep
+read -r rc el <<<"$(ID_PROVENANCE_REREAD_BUDGET_S=3 timed_gate gitea_comment_on_issue comment "see c76292 for context" "$T1")"
+[[ $rc -eq 0 ]] && python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) < 0.2 else 1)' "$el" \
+  && pass "an id already in the transcript is allowed with no wait (${el}s)" \
+  || fail "the fast allow path was slow or refused (rc=$rc, ${el}s)"
 
 echo
 if [[ $fails -eq 0 ]]; then echo "  ✅ all checks passed"; exit 0
