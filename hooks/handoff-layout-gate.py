@@ -29,6 +29,12 @@ fenced SHELL block (```bash / sh / zsh / shell / console):
       examples move to the timed form.
   R6  a block with a header table above it must not ALSO have a `► <user>@<host>` line there: the line
       restates the table, and the human reads the same facts twice.
+  R7  a block must not READ the clipboard (`pbpaste`, `wl-paste`, `xclip -o`, `xsel -o`, `Get-Clipboard`): the human
+      copies the block itself to run it, so the read returns the command text, not the value they copied before.
+      A block that touches a secret (a secret-store CLI, or a token / password / key / secret word) must not WRITE
+      the clipboard either: every app can read it, clipboard history keeps it, and clipboard sync copies it to
+      other devices. A new secret comes in through a silent prompt (`read -rs`). A non-secret `pbcopy` (copying
+      a URL) is allowed. Canon: domains/security.md -> "The clipboard is not a secret channel".
 
 The one-row header (the current form, 2026-10-27) is a single markdown row of three cells plus its
 separator, directly above the fence. The emoji is the label; there are no keywords:
@@ -65,6 +71,9 @@ SHELL_FENCE = re.compile(r"^```(bash|sh|zsh|shell|console)\s*$", re.I)
 FENCE_END = re.compile(r"^```\s*$")
 HOST_LINE = re.compile(r"►\s*\S+@\S+")
 PROMPT_WORDS = re.compile(r"read\s+-s|\bsudo\b|\blogin\b|\bssh\s|--ask-")
+CLIP_READ = re.compile(r"\bpbpaste\b|\bwl-paste\b|\bxclip\b[^|;&\n]*\s-o\b|\bxsel\b[^|;&\n]*\s(-o|--output)\b|\bGet-Clipboard\b", re.I)
+CLIP_WRITE = re.compile(r"\bpbcopy\b|\bwl-copy\b|\bxclip\b|\bxsel\b|\bSet-Clipboard\b|\bclip(\.exe)?\s*$|\|\s*clip(\.exe)?\b", re.I | re.M)
+SECRET_WORDS = re.compile(r"\b(bao|vault|op|security|kv|gopass|pass)\s+\w|token|passw|secret|api[_-]?key|private[_-]?key", re.I)
 TABLE_ROW1 = re.compile(r"^\|\s*🖥️\s*([^|]*?)\s*\|\s*👤\s*([^|]*?)\s*\|\s*📝\s*([^|]*?)\s*\|\s*$")
 TABLE_SEP = re.compile(r"^\|\s*:?-+:?\s*\|\s*:?-+:?\s*\|\s*:?-+:?\s*\|\s*$")
 TABLE_ROW2 = re.compile(r"^\|\s*🔑\s*([^|]*?)\s*\|\s*\|\s*\|\s*$")
@@ -170,6 +179,10 @@ def violations(text):
             out.append(f"R1 line {n}: shell block has no `► <user>@<host>` line, and no header table, just above it")
         if tbl and any(HOST_LINE.search(l) for l in above):
             out.append(f"R6 line {n}: shell block has both a header table and a `► <user>@<host>` line; drop the ► line, the table already says it")
+        if CLIP_READ.search(body):
+            out.append(f"R7 line {n}: shell block reads the clipboard; the human copied this block to run it, so it reads the command text. Take a new value from a silent prompt (`read -rs`)")
+        elif CLIP_WRITE.search(body) and SECRET_WORDS.search(body):
+            out.append(f"R7 line {n}: shell block writes the clipboard in a block that handles a secret; the clipboard is not a secret channel (security.md)")
         if not any(("📝 LOGGED" in l) or ("🚫 NOT LOGGED" in l) for l in above) and not (tbl and tbl["logged"]):
             out.append(f"R4 line {n}: shell block has no `📝 LOGGED →` / `🚫 NOT LOGGED` marker, and no header table 📝 cell, just above it")
         table_prompts = tbl and tbl["prompts"] and tbl["prompts"].lower() != "none"

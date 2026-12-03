@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # tests/handoff-layout-gate.test.sh — known-answer tests for hooks/handoff-layout-gate.py.
 # The exhibit (a bare one-line `for` loop handed to the human) must be refused; a correct block must pass;
-# each rule R1–R6 must fire alone (R5 in its untimed and timed forms); the Stop-hook channel must emit {"decision":"block"} and allow a retry.
+# each rule R1–R7 must fire alone (R5 in its untimed and timed forms); the Stop-hook channel must emit {"decision":"block"} and allow a retry.
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 HOOK="$ROOT/hooks/handoff-layout-gate.py"
@@ -43,6 +43,24 @@ ${F}console
 for k in a b; do echo \$k; done
 ${F}"
 check "correct layout passes"                                0 "ok" "$GOOD"
+
+# R7: the clipboard is not a secret channel. clip <name> <want-rc> <want> <one command line>
+clip() {
+  check "$1" "$2" "$3" "## 👤 You
+► alice@workstation · 🔑 PROMPTS: alice · hidden key prompt
+📝 LOGGED → no
+${F}bash
+echo '▶ store · #7 · 1/1 · 12-03 16:24'
+$4
+echo \"■ store · #7 · 1/1 · done rc=\$?\"
+${F}"
+}
+clip "R7 exhibit (2026-12-03): pbpaste into a secret store stored the copied command" 1 "R7" 'pbpaste | bao kv patch secret/app api_key=- >/dev/null; pbcopy </dev/null'
+clip "R7: pbpaste is refused even with no secret word"        1 "R7" 'pbpaste > notes.txt'
+clip "R7: xclip -o and wl-paste are clipboard reads too"     1 "R7" 'xclip -selection clipboard -o | wc -c; wl-paste | wc -c'
+clip "R7: pbcopy of a token is refused"                        1 "R7" 'vault kv get -field=token secret/app | pbcopy'
+clip "R7: silent prompt into the store passes"                0 "ok" 'read -rs "K?key: "; printf %s "$K" | bao kv patch secret/app api_key=-; unset K'
+clip "R7: non-secret pbcopy (a URL) passes"                    0 "ok" 'printf %s https://example.org/docs | pbcopy'
 check "no shell block at all: nothing to check"              0 "ok" "## Notes
 plain text, and a ${F}python
 print(1)
