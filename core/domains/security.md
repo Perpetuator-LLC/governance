@@ -691,6 +691,28 @@ row are indistinguishable until the moment you need to revoke something.
 when someone is actively logging the person in — not at revoke time, when they may be
 unreachable and the account may already be the only record of its own existence.
 
+**The mirror: an account the register does not list.** A register answers *who should
+have access*. It cannot see an account that nobody wrote down: one made by hand outside
+the provisioning path, by a compromised admin, by a sign-up page left open, or by a
+vendor default. Reading the register will never find that account, because the register
+is the step that was skipped.
+
+1. **Every system that holds accounts has a read-only probe.** The probe lists the
+   system's live accounts and privileged grants and compares them with the register.
+   Either of these alerts the same day:
+   - an account that the register does not list;
+   - a privileged grant on an existing account that the register does not list.
+2. **The probe's own failure is a separate alert.** A probe that did not run reports
+   nothing, and that looks exactly like "no new accounts".
+3. **A system does not go live without its probe.** The probe is cheapest to write while
+   the system is being built. Add the system to the register in the same change.
+
+**Where this is wrong:** a system where accounts are meant to appear without a human,
+such as a customer sign-up realm or a public product. Rostering every account there is
+noise that teaches people to ignore the alert. Count those sign-ups and alert on a rate
+anomaly instead. Keep the per-account alert for any of those accounts that gains a staff,
+admin or privileged role: that is still the case this rule exists for.
+
 ## An agent acting for a person is a third kind of identity
 
 **Credential posture usually knows two classes: service accounts (one per consumer, least privilege)
@@ -778,6 +800,12 @@ either way.
   receives the credential.
 - **Drop the credential when a redirect leaves the pinned hosts,** and keep it on a redirect within
   them. A signed URL carries its own authorization and needs no token.
+- **A pin moves only through the issuer.** When a service appears to move, take the new host from
+  the issuer's own authenticated channel: a credential it re-issues to a signed-in user, or its
+  console. Never take it from the redirect, a DNS answer or a URL in a message. In a DNS or edge
+  hijack, those are exactly what the attacker controls. A redirect off the pinned hosts is a reason
+  to look, never the new pin. The pin is a host name: a pinned name that resolves to new addresses
+  has not moved, and TLS still checks it.
 - **Prove it with two local origins.** The first redirects to the second, which logs what it receives.
   Pass only when the second origin sees no credential **and** a redirect within the pinned hosts still
   succeeds. Stripping on every redirect breaks the service in the mirror direction, and a test of only
