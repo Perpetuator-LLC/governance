@@ -804,7 +804,8 @@ either way.
   the issuer's own authenticated channel: a credential it re-issues to a signed-in user, or its
   console. Never take it from the redirect, a DNS answer or a URL in a message. In a DNS or edge
   hijack, those are exactly what the attacker controls. A redirect off the pinned hosts is a reason
-  to look, never the new pin.
+  to look, never the new pin. The pin is a host name: a pinned name that resolves to new addresses
+  has not moved, and TLS still checks it.
 - **Prove it with two local origins.** The first redirects to the second, which logs what it receives.
   Pass only when the second origin sees no credential **and** a redirect within the pinned hosts still
   succeeds. Stripping on every redirect breaks the service in the mirror direction, and a test of only
