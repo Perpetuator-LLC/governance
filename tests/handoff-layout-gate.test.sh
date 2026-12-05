@@ -96,6 +96,34 @@ ${F}" > "$TMP/mut.md"
   if python3 "$TMP/mutant.py" --check "$TMP/mut.md" >/dev/null; then pass "R7 mutant (word list) is caught by the silent-prompt row"
   else fail "R7 mutant (word list) still refuses the silent-prompt row: the KAT does not distinguish it"; fi
 fi
+# cisa send-back c219305 (2026-12-05): only option words after the copy command; `clip <` is a write. Each refuse row passed at fe7e4b20
+XFILE='echo x | xclip -selection clipboard ~/.netrc'
+clip "R7: xclip copying a file argument is refused"            1 "R7" "$XFILE"
+clip "R7: xclip -sel c -i with a file argument is refused"     1 "R7" 'echo x | xclip -sel c -i ~/.pgpass'
+clip "R7: clip < file is refused"                              1 "R7" 'clip < ~/.netrc'
+clip "R7: clip.exe < file is refused"                          1 "R7" 'clip.exe < secrets.txt'
+clip "R7: Set-Clipboard -Path file is refused"                 1 "R7" 'echo x | Set-Clipboard -Path ~/.netrc'
+clip "R7: literal into xclip -selection clipboard passes"      0 "ok" "printf %s 'https://x.org/a' | xclip -selection clipboard"
+# mutant: allow any arguments after the copy command again; the xclip file-argument row must catch it
+python3 - "$HOOK" "$TMP/mutant2.py" <<'PY'
+import re, sys
+s = open(sys.argv[1]).read()
+m = re.sub(r'^CLIP_ARGS = .*$', lambda _: 'CLIP_ARGS = r"[^|;&<>$`\\n]*"', s, count=1, flags=re.M)
+open(sys.argv[2], "w").write(m if m != s else "")
+PY
+if [ ! -s "$TMP/mutant2.py" ]; then fail "R7 mutant (any args): CLIP_ARGS anchor not found, mutant not built"
+else
+  printf '%s' "## 👤 You
+► alice@workstation · 🔑 PROMPTS: alice · hidden key prompt
+📝 LOGGED → no
+${F}bash
+echo '▶ store · #7 · 1/1 · 12-03 16:24'
+$XFILE
+echo \"■ store · #7 · 1/1 · done rc=\$?\"
+${F}" > "$TMP/mut2.md"
+  if python3 "$TMP/mutant2.py" --check "$TMP/mut2.md" >/dev/null; then pass "R7 mutant (any args) is caught by the xclip file-argument row"
+  else fail "R7 mutant (any args) still refuses the xclip file-argument row: the KAT does not distinguish it"; fi
+fi
 check "no shell block at all: nothing to check"              0 "ok" "## Notes
 plain text, and a ${F}python
 print(1)

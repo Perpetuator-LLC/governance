@@ -72,13 +72,15 @@ HOST_LINE = re.compile(r"►\s*\S+@\S+")
 PROMPT_WORDS = re.compile(r"read\s+-s|\bsudo\b|\blogin\b|\bssh\s|--ask-")
 CLIP_READ = re.compile(r"\bpbpaste\b|\bwl-paste\b|\bxclip\b[^|;&\n]*\s-o(ut?)?\b|\bxsel\b[^|;&\n]*\s(-[a-z]*o[a-z]*|--output)\b"
                        r"|\bosascript\b[^\n]*\bthe\s+clipboard\b|\bGet-Clipboard\b|\bgcb\b", re.I)
-CLIP_WRITE = re.compile(r"\bpbcopy\b|\bwl-copy\b|\bxclip\b|\bxsel\b|\bSet-Clipboard\b|\bclip(\.exe)?\s*$|\|\s*clip(\.exe)?\b", re.I | re.M)
+CLIP_WRITE = re.compile(r"\bpbcopy\b|\bwl-copy\b|\bxclip\b|\bxsel\b|\bSet-Clipboard\b|\bclip(\.exe)?\s*(<|$)|\|\s*clip(\.exe)?\b", re.I | re.M)
 # R7 writes: a clipboard write passes only when its input is a literal, a printf/echo of a quoted or bare string
 # with no `$`, backtick, `(` or redirect, piped straight into the copy command (a URL). Anything else may carry
 # a secret, and a secret file's name is an open set, so no word list can tell (cisa, PR 487 c219260).
 CLIP_LITERAL = r"(?:'[^'$`\n]*'|\"[^\"$`\\\n]*\"|[^\s|;&<>$`'\"\\(){}]+)"
+# after the copy command only option words: xclip/Set-Clipboard read a FILE argument instead of stdin (cisa c219305)
+CLIP_ARGS = r"(?:\s+(?:-[\w-]+|clipboard|primary|secondary|c|p|s))*"
 LITERAL_COPY = re.compile(r"^\s*(?:printf\s+(?:(?:%s|'%s'|\"%s\")\s+)?|echo\s+(?:-n\s+)?)" + CLIP_LITERAL +
-                          r"\s*\|\s*(?:pbcopy|wl-copy|xclip|xsel|clip(?:\.exe)?|Set-Clipboard)\b[^|;&<>$`\n]*$", re.I)
+                          r"\s*\|\s*(?:pbcopy|wl-copy|xclip|xsel|clip(?:\.exe)?|Set-Clipboard)\b" + CLIP_ARGS + r"\s*(?:#.*)?$", re.I)
 SHELL_QUOTES = re.compile(r"['\"\\]")
 TABLE_ROW1 = re.compile(r"^\|\s*🖥️\s*([^|]*?)\s*\|\s*👤\s*([^|]*?)\s*\|\s*📝\s*([^|]*?)\s*\|\s*$")
 TABLE_SEP = re.compile(r"^\|\s*:?-+:?\s*\|\s*:?-+:?\s*\|\s*:?-+:?\s*\|\s*$")
