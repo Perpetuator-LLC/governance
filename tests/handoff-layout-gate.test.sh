@@ -73,6 +73,29 @@ clip "R7: quoted pb''copy of a token is refused"               1 "R7" "vault kv 
 clip "R7: ssh private key file to the clipboard is refused"    1 "R7" 'cat ~/.ssh/id_ed25519 | pbcopy'
 clip "R7: credentials file to the clipboard is refused"        1 "R7" 'cat ~/.docker/credentials.json | pbcopy'
 clip "R7: the word 'pass' in a comment is not a secret store"  0 "ok" 'printf %s https://example.org/x | pbcopy  # pass this on'
+# cisa send-back c219260 (2026-12-05): a write passes only from a literal; each refuse row passed at 6f055323
+SILENT='read -rs "K?key: "; printf %s "$K" | pbcopy'
+clip "R7: silent prompt copied to the clipboard is refused"    1 "R7" "$SILENT"
+clip "R7: a dotenv file to the clipboard is refused"           1 "R7" 'cat app/.env.local | pbcopy'
+clip "R7: .netrc to the clipboard is refused"                  1 "R7" 'cat ~/.netrc | pbcopy'
+clip "R7: .pgpass to the clipboard is refused"                 1 "R7" 'cat ~/.pgpass | pbcopy'
+clip "R7: quoted literal echo -n to the clipboard passes"      0 "ok" "echo -n 'https://example.org/a' | pbcopy"
+clip "R7: a literal with a \$(…) inside double quotes is refused" 1 "R7" 'printf %s "https://x.org/$(whoami)" | pbcopy'
+# mutant: bring back word-based write detection; the silent-prompt row must catch it by name
+sed 's/return bool(LITERAL_COPY.match(line))/return not re.search(r"token|passw|secret|api[_-]?key|credential", line, re.I)/' "$HOOK" > "$TMP/mutant.py"
+if grep -q 'LITERAL_COPY.match(line)' "$TMP/mutant.py"; then fail "R7 mutant: sed anchor not found, mutant not built"
+else
+  printf '%s' "## 👤 You
+► alice@workstation · 🔑 PROMPTS: alice · hidden key prompt
+📝 LOGGED → no
+${F}bash
+echo '▶ store · #7 · 1/1 · 12-03 16:24'
+$SILENT
+echo \"■ store · #7 · 1/1 · done rc=\$?\"
+${F}" > "$TMP/mut.md"
+  if python3 "$TMP/mutant.py" --check "$TMP/mut.md" >/dev/null; then pass "R7 mutant (word list) is caught by the silent-prompt row"
+  else fail "R7 mutant (word list) still refuses the silent-prompt row: the KAT does not distinguish it"; fi
+fi
 check "no shell block at all: nothing to check"              0 "ok" "## Notes
 plain text, and a ${F}python
 print(1)
