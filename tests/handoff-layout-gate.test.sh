@@ -79,7 +79,7 @@ clip "R7: silent prompt copied to the clipboard is refused"    1 "R7" "$SILENT"
 clip "R7: a dotenv file to the clipboard is refused"           1 "R7" 'cat app/.env.local | pbcopy'
 clip "R7: .netrc to the clipboard is refused"                  1 "R7" 'cat ~/.netrc | pbcopy'
 clip "R7: .pgpass to the clipboard is refused"                 1 "R7" 'cat ~/.pgpass | pbcopy'
-clip "R7: quoted literal echo -n to the clipboard passes"      0 "ok" "echo -n 'https://example.org/a' | pbcopy"
+clip "R7: echo is not the one allowed write form"             1 "R7" "echo -n 'https://example.org/a' | pbcopy"
 clip "R7: a literal with a \$(…) inside double quotes is refused" 1 "R7" 'printf %s "https://x.org/$(whoami)" | pbcopy'
 # mutant: bring back word-based write detection; the silent-prompt row must catch it by name
 sed 's/return bool(LITERAL_COPY.match(line))/return not re.search(r"token|passw|secret|api[_-]?key|credential", line, re.I)/' "$HOOK" > "$TMP/mutant.py"
@@ -97,13 +97,20 @@ ${F}" > "$TMP/mut.md"
   else fail "R7 mutant (word list) still refuses the silent-prompt row: the KAT does not distinguish it"; fi
 fi
 # cisa send-back c219305 (2026-12-05): only option words after the copy command; `clip <` is a write. Each refuse row passed at fe7e4b20
-XFILE='echo x | xclip -selection clipboard ~/.netrc'
+XFILE='printf %s x | xclip -selection clipboard ~/.netrc'
 clip "R7: xclip copying a file argument is refused"            1 "R7" "$XFILE"
+clip "R7: echo into xclip with a file argument is refused"     1 "R7" 'echo x | xclip -selection clipboard ~/.netrc'
 clip "R7: xclip -sel c -i with a file argument is refused"     1 "R7" 'echo x | xclip -sel c -i ~/.pgpass'
 clip "R7: clip < file is refused"                              1 "R7" 'clip < ~/.netrc'
 clip "R7: clip.exe < file is refused"                          1 "R7" 'clip.exe < secrets.txt'
 clip "R7: Set-Clipboard -Path file is refused"                 1 "R7" 'echo x | Set-Clipboard -Path ~/.netrc'
 clip "R7: literal into xclip -selection clipboard passes"      0 "ok" "printf %s 'https://x.org/a' | xclip -selection clipboard"
+# coa comment 219380 (2026-12-05): judge logical lines, one copy-command list (scb). Each refuse row passed at fe7e4b20
+clip "R7: a continuation that swaps the pipe for a redirect is refused" 1 "R7" "printf %s 'x' | pbcopy \\
+< ~/.netrc"
+clip "R7: scb (Set-Clipboard alias) is a write"                1 "R7" "powershell -c 'gc \$HOME/.netrc | scb'"
+clip "R7: a continuation before the copy command still passes" 0 "ok" "printf %s 'https://x.org/a' \\
+  | pbcopy"
 # mutant: allow any arguments after the copy command again; the xclip file-argument row must catch it
 python3 - "$HOOK" "$TMP/mutant2.py" <<'PY'
 import re, sys
