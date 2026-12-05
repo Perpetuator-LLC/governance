@@ -460,7 +460,14 @@ utterance in the imperative mood. **Four neighbouring cases where recording woul
 
 **A new request that arrives while an agent is working task A is captured, then A is finished.**
 Capturing means: file the item (deduped by goal against what exists), give it a priority against the
-current plan, and name its owner, all in the same turn. Then the agent goes back to A. It switches
+current plan, and name its owner, all in the same turn. **If the item waits on a gate someone else
+holds** (a ruling, a review, a decision, a credential), **send that ask in the same turn**, so the gate
+runs while A finishes instead of after it. Tell the human in one line what gates the item, who holds
+that gate, and that A continues. Then the agent goes back to A.
+- **Mirror: a question is not a task.** A question the agent can answer from what it already holds is
+  answered at once; answering is not switching. Only work that needs its own changes is captured.
+- **Mirror: no other place to put it.** When the item cannot go to its own session or owner (no
+  session can start, no owner exists), it is queued behind A in this thread, never dropped. It switches
 to the new item **only when told to stop A**, even when the new item ranks higher.
 
 **Why:** a switch costs more than it looks. It leaves half-finished branches, heads whose reviews
