@@ -111,6 +111,27 @@ clip "R7: a continuation that swaps the pipe for a redirect is refused" 1 "R7" "
 clip "R7: scb (Set-Clipboard alias) is a write"                1 "R7" "powershell -c 'gc \$HOME/.netrc | scb'"
 clip "R7: a continuation before the copy command still passes" 0 "ok" "printf %s 'https://x.org/a' \\
   | pbcopy"
+# cisa (2026-12-05, on f2551ace): the shell DELETES backslash-newline, so a command name split across it is still the command
+SPLITW="cat ~/.netrc | pb\\
+copy"
+clip "R7: pb\\<newline>copy is still a clipboard write"           1 "R7" "$SPLITW"
+clip "R7: pb\\<newline>paste is still a clipboard read"           1 "R7" "pb\\
+paste > x"
+# mutant: join continuations with a space; the split-name row must catch it
+sed 's/CONTINUATION.sub("", body)/CONTINUATION.sub(" ", body)/' "$HOOK" > "$TMP/mutant3.py"
+if ! grep -q 'CONTINUATION.sub(" ", body)' "$TMP/mutant3.py"; then fail "R7 mutant (space join): anchor not found, mutant not built"
+else
+  printf '%s' "## 👤 You
+► alice@workstation · 🔑 PROMPTS: alice · hidden key prompt
+📝 LOGGED → no
+${F}bash
+echo '▶ store · #7 · 1/1 · 12-03 16:24'
+$SPLITW
+echo \"■ store · #7 · 1/1 · done rc=\$?\"
+${F}" > "$TMP/mut3.md"
+  if python3 "$TMP/mutant3.py" --check "$TMP/mut3.md" >/dev/null; then pass "R7 mutant (space join) is caught by the split-name row"
+  else fail "R7 mutant (space join) still refuses the split-name row: the KAT does not distinguish it"; fi
+fi
 # mutant: allow any arguments after the copy command again; the xclip file-argument row must catch it
 python3 - "$HOOK" "$TMP/mutant2.py" <<'PY'
 import re, sys

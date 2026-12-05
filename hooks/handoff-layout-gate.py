@@ -75,7 +75,7 @@ CLIP_READ = re.compile(r"\bpbpaste\b|\bwl-paste\b|\bxclip\b[^|;&\n]*\s-o(ut?)?\b
 # one copy-command list for CLIP_WRITE and the allowed form; a command word anywhere (`clip < f`, `… | scb`) counts
 COPY_CMD = r"(?<![\w.-])(?:pbcopy|wl-copy|xclip|xsel|clip(?:\.exe)?|Set-Clipboard|scb)(?![\w-])"
 CLIP_WRITE = re.compile(COPY_CMD, re.I)
-# R7 writes: exactly one form passes, matched whole on a logical line (`\`-newline joined, as the shell does):
+# R7 writes: exactly one form passes, matched whole on a logical line (`\`-newline DELETED, as the shell does):
 #   printf [%s] <literal> | <copy command> <option words> [# comment]
 # The literal has no `$`, backtick, `(` or redirect. Anything else may carry a secret, and a secret file's name is
 # an open set, so no word list can tell (cisa, PR 487 comment 219260; one form, coa comment 219380).
@@ -196,7 +196,7 @@ def violations(text):
             out.append(f"R1 line {n}: shell block has no `► <user>@<host>` line, and no header table, just above it")
         if tbl and any(HOST_LINE.search(l) for l in above):
             out.append(f"R6 line {n}: shell block has both a header table and a `► <user>@<host>` line; drop the ► line, the table already says it")
-        logical = CONTINUATION.sub(" ", body)
+        logical = CONTINUATION.sub("", body)
         bare = SHELL_QUOTES.sub("", logical)
         if CLIP_READ.search(bare):
             out.append(f"R7 line {n}: shell block reads the clipboard; the human copied this block to run it, so it reads the command text. Take a new value from a silent prompt (`read -rs`)")
