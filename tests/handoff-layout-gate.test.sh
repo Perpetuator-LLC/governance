@@ -61,6 +61,18 @@ clip "R7: xclip -o and wl-paste are clipboard reads too"     1 "R7" 'xclip -sele
 clip "R7: pbcopy of a token is refused"                        1 "R7" 'vault kv get -field=token secret/app | pbcopy'
 clip "R7: silent prompt into the store passes"                0 "ok" 'read -rs "K?key: "; printf %s "$K" | bao kv patch secret/app api_key=-; unset K'
 clip "R7: non-secret pbcopy (a URL) passes"                    0 "ok" 'printf %s https://example.org/docs | pbcopy'
+# coa send-back c219020 (2026-12-05): each row failed at 517b1bc9
+clip "R7: xsel short cluster -bo reads"                        1 "R7" 'xsel -bo > x'
+clip "R7: xsel short cluster -ob reads"                        1 "R7" 'xsel -ob > x'
+clip "R7: xclip -out reads"                                    1 "R7" 'xclip -selection clipboard -out > x'
+clip "R7: osascript the clipboard reads"                       1 "R7" "osascript -e 'the clipboard' > x"
+clip "R7: gcb (Get-Clipboard alias) reads"                     1 "R7" 'powershell -c gcb > x'
+clip "R7: pb''paste quoting still reads"                       1 "R7" "pb''paste > x"
+clip "R7: pb\\paste quoting still reads"                       1 "R7" 'pb\paste > x'
+clip "R7: quoted pb''copy of a token is refused"               1 "R7" "vault kv get -field=token secret/app | pb''copy"
+clip "R7: ssh private key file to the clipboard is refused"    1 "R7" 'cat ~/.ssh/id_ed25519 | pbcopy'
+clip "R7: credentials file to the clipboard is refused"        1 "R7" 'cat ~/.docker/credentials.json | pbcopy'
+clip "R7: the word 'pass' in a comment is not a secret store"  0 "ok" 'printf %s https://example.org/x | pbcopy  # pass this on'
 check "no shell block at all: nothing to check"              0 "ok" "## Notes
 plain text, and a ${F}python
 print(1)

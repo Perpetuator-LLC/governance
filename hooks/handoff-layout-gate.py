@@ -71,9 +71,13 @@ SHELL_FENCE = re.compile(r"^```(bash|sh|zsh|shell|console)\s*$", re.I)
 FENCE_END = re.compile(r"^```\s*$")
 HOST_LINE = re.compile(r"►\s*\S+@\S+")
 PROMPT_WORDS = re.compile(r"read\s+-s|\bsudo\b|\blogin\b|\bssh\s|--ask-")
-CLIP_READ = re.compile(r"\bpbpaste\b|\bwl-paste\b|\bxclip\b[^|;&\n]*\s-o\b|\bxsel\b[^|;&\n]*\s(-o|--output)\b|\bGet-Clipboard\b", re.I)
+CLIP_READ = re.compile(r"\bpbpaste\b|\bwl-paste\b|\bxclip\b[^|;&\n]*\s-o(ut?)?\b|\bxsel\b[^|;&\n]*\s(-[a-z]*o[a-z]*|--output)\b"
+                       r"|\bosascript\b[^\n]*\bthe\s+clipboard\b|\bGet-Clipboard\b|\bgcb\b", re.I)
 CLIP_WRITE = re.compile(r"\bpbcopy\b|\bwl-copy\b|\bxclip\b|\bxsel\b|\bSet-Clipboard\b|\bclip(\.exe)?\s*$|\|\s*clip(\.exe)?\b", re.I | re.M)
-SECRET_WORDS = re.compile(r"\b(bao|vault|op|security|kv|gopass|pass)\s+\w|token|passw|secret|api[_-]?key|private[_-]?key", re.I)
+SECRET_WORDS = re.compile(r"\b(bao|vault|op|security|kv|gopass)\s+\w|\bpass\s+(show|insert|edit|generate|otp)\b|token|passw|secret"
+                          r"|api[_-]?key|private[_-]?key|credential|\bid_(rsa|dsa|ecdsa|ed25519)\b|\.pem\b|\.key\b", re.I)
+# quoting the shell drops before it runs a word (pb''paste, pb\paste, pb""copy): match command names with it removed
+SHELL_QUOTES = re.compile(r"['\"\\]")
 TABLE_ROW1 = re.compile(r"^\|\s*🖥️\s*([^|]*?)\s*\|\s*👤\s*([^|]*?)\s*\|\s*📝\s*([^|]*?)\s*\|\s*$")
 TABLE_SEP = re.compile(r"^\|\s*:?-+:?\s*\|\s*:?-+:?\s*\|\s*:?-+:?\s*\|\s*$")
 TABLE_ROW2 = re.compile(r"^\|\s*🔑\s*([^|]*?)\s*\|\s*\|\s*\|\s*$")
@@ -179,9 +183,10 @@ def violations(text):
             out.append(f"R1 line {n}: shell block has no `► <user>@<host>` line, and no header table, just above it")
         if tbl and any(HOST_LINE.search(l) for l in above):
             out.append(f"R6 line {n}: shell block has both a header table and a `► <user>@<host>` line; drop the ► line, the table already says it")
-        if CLIP_READ.search(body):
+        bare = SHELL_QUOTES.sub("", body)
+        if CLIP_READ.search(bare):
             out.append(f"R7 line {n}: shell block reads the clipboard; the human copied this block to run it, so it reads the command text. Take a new value from a silent prompt (`read -rs`)")
-        elif CLIP_WRITE.search(body) and SECRET_WORDS.search(body):
+        elif CLIP_WRITE.search(bare) and SECRET_WORDS.search(bare):
             out.append(f"R7 line {n}: shell block writes the clipboard in a block that handles a secret; the clipboard is not a secret channel (security.md)")
         if not any(("📝 LOGGED" in l) or ("🚫 NOT LOGGED" in l) for l in above) and not (tbl and tbl["logged"]):
             out.append(f"R4 line {n}: shell block has no `📝 LOGGED →` / `🚫 NOT LOGGED` marker, and no header table 📝 cell, just above it")
