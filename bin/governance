@@ -3,6 +3,10 @@
 
   governance render   --out FILE [--core DIR] [--adapter DIR ...] [--local FILE]
   governance check    --out FILE [--core DIR] [--adapter DIR ...] [--local FILE]
+  governance render   --target seed --out DIR [--core DIR] [--adapter DIR ...] [--engagement NAME ...]
+                      [--audience public|org:ID]
+  governance check    --target seed --out DIR [--core DIR] [--adapter DIR ...] [--engagement NAME ...]
+                      [--audience public|org:ID]
   governance install  --home DIR --adapter DIR [--adapter DIR ...] [--local FILE]
                       [--harness claude|codex|grok ...] [--repo DIR] [--dry-run]
   governance check    --home DIR
@@ -23,6 +27,41 @@ The rendered file begins with a header carrying the sha256 of its body. `check` 
 ways a rendered file goes wrong, because they have different fixes:
   LAYERS CHANGED   a layer was edited after rendering      → re-render
   EDITED BY HAND   the rendered file itself was edited      → move the edit into a layer, re-render
+
+RENDER --target seed builds a content-addressed SEED BUNDLE for an MCP server to hand a fresh
+connection: governance.md (CORE + each ADAPTER's own content, concatenated like an ordinary render),
+map.md (which layer each rule came from), one README per layer that carries its own README.md, and
+every *.md under a layer's own prompts/. Bundle content depends ONLY on the --engagement set (G8):
+an adapter's <adapter>/engagements/<name>/ directory is reserved — layer_files never walks into it
+during an ordinary render or install, so engagement-scoped content cannot bleed into anyone's general
+home — and a seed bundle opts a name back in only when it is given on --engagement, never any other
+name the adapter happens to carry. --local is refused for --target seed: LOCAL never leaves the
+machine, by the same rule that keeps it out of a harness install's shared parts.
+
+AUDIENCE gates who the bundle is for, and who reads it never guesses: --audience public (the
+default with no --adapter) or --audience org:<id> (required the moment any --adapter is given — an
+adapter render with no --audience refuses outright). public keeps the unconditional redaction gate
+exactly as a core-only bundle always had it: any finding at all refuses the render. org:<id> is
+narrower but still blocking — zero SHAPE findings (a credential shape, a ticket reference, a home
+path… is a defect whatever the audience), while an INSTANCE-NAME match is allowed, because the
+audience IS the organisation whose names those are. Audience is part of the bundle hash, so a public
+and an org:<id> bundle built from identical layers never collide on one directory.
+
+Written to --out/<bundle-hash>/ with a bundle.json index (bundle_hash, audience, core_tag from
+`git describe`, the engagement set, a sha256 per bundle file, and a sha256 per SOURCE file the
+bundle was built from — every source keyed by its OWN layer label and the path relative to that
+layer, never the render host's absolute filesystem path, so two renders of the same layers from two
+different checkouts produce an identical bundle.json). The hash is a sha256 over the bundle's own
+{path: sha256} manifest plus the audience, never over a timestamp or a path on disk, so identical
+layers, engagement set AND audience hash identically every time, and two different engagement sets,
+two different audiences, or the same set after a source changes, all hash differently. `check
+--target seed`
+recomputes the current bundle from the layers given and reports:
+  LAYERS CHANGED   no bundle exists yet for the current layers + engagement set, or a recorded
+                   source's hash no longer matches → re-render
+  EDITED BY HAND   a bundle file on disk differs from what render would produce → move the edit into
+                   a layer, re-render
+  MISSING          a bundle file render would produce is absent from the directory → re-render
 
 INSTALL builds a harness home from CORE (--repo, default this repository) and each ADAPTER directory.
 --home is required and never defaults: pass --home "$HOME" to install for real. For --harness claude
@@ -123,6 +162,31 @@ BACKUP_RX = re.compile(r"\A\d{8}T\d{6}-\d{6}Z\Z")
 MANIFEST = os.path.join(".governance", "manifest.json")
 ADAPTER_DIR = ".governance"          # the organisation layer, inside its vault
 ADAPTER_PARTS = ("skills", "hooks", "agents", "bin", "domains", "settings", "scheduled-tasks")
+SEED_ENGAGEMENTS_DIR = "engagements"   # reserved top-level name inside a layer; see layer_files
+SEED_SOURCES_DIR = "seed"              # a layer's own authored seed content: seed/map.md, seed/instructions-core.md
+SEED_MAP_FILE = "map.md"
+SEED_INSTRUCTIONS_FILE = "instructions-core.md"
+SEED_INSTRUCTIONS_BUDGET = 1024        # bytes — a server embeds this file verbatim; keep it small
+# \Z, never $: $ also matches just before a trailing newline, so `org:acme\n` would pass. No `.` in the
+# org id either — a leading or repeated one (`org:..`) is a path-traversal shape once this id reaches
+# a directory join, and an org id has no legitimate use for one.
+SEED_AUDIENCE_RX = re.compile(r"^(public|org:[A-Za-z0-9_-]+)\Z")
+# An engagement name becomes ONE path component (os.path.join(adapter, "engagements", name)). An
+# ALLOWLIST, not a denylist (coa SEND-BACK on PR #331, c123270): a denylist of "/", "\\", ".." and the
+# bare "." / ".." names missed a Windows drive-letter prefix ("C:") — `ntpath.join(adapter,
+# "engagements", "C:")` silently DROPS the adapter prefix and resolves "C:" against the drive's own
+# current directory instead, the same G8 cross-client leak the denylist existed to close, reached
+# through a shape it never named. Naming every character the name MAY contain, instead of every one it
+# may not, means a shape nobody has tried yet is refused by default rather than allowed by default. "#"
+# stays allowed: an engagement name may itself carry a ticket-ref shape (redaction-check scans it where
+# it lands in bundle.json, same as any other free-form label) — `\Z`, never `$`, for the same reason
+# the audience regex above uses it: `$` also matches just before a trailing newline.
+SEED_ENGAGEMENT_RX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_#-]*\Z")
+SEED_INSTANCE_KIND_PREFIX = "instance-name:"  # redaction-check's own tag for every --private-patterns
+                                               # match ("instance-name:<line>"); every SHAPE_PATTERNS
+                                               # kind is a fixed name (e.g. "ticket-ref") that never
+                                               # starts with it — confirmed against bin/redaction-check's
+                                               # own load_private(), not assumed
 GOV_MD, CLAUDE_MD, IMPORT_LINE = "GOVERNANCE.md", "CLAUDE.md", "@GOVERNANCE.md"
 MARK_BEGIN, MARK_END = "<!-- governance:begin -->", "<!-- governance:end -->"
 # HARNESS (the per-harness registry) and HARNESSES (its name order) are defined below, just above
@@ -147,14 +211,70 @@ class Refusal(Exception):
 
 # --- rendering -----------------------------------------------------------------------------------
 
+def _refuse_unsafe_link(p):
+    """Refuse `p` if it is a symlink, or a regular file with more than one directory entry pointing
+    at it (a hard link, st_nlink > 1) — CISA 202861 on PR #283/#473: a symlinked engagement
+    directory (alpha → beta) or a symlinked .md file in an adapter's shared tree reads another
+    engagement's content under the wrong label, and a hard link has no separate target to confine: the
+    directory entry simply IS another name for the same bytes on disk, reachable from wherever its
+    other name sits too. A symlink's target COULD be resolved and checked against its own layer root
+    instead of refused outright, but a confinement check adds exactly the kind of subtlety (relative
+    vs. absolute targets, symlink chains, a target that is itself a symlink) this fix exists to avoid;
+    refusing outright needs none of it, and a legitimate render never needs either shape here — the
+    layers this function is called for are a layer's own content, not an installed HOME's own
+    symlinked artifacts (see ROOT above and inspect() below, a different, non-content use)."""
+    if os.path.islink(p):
+        raise Refusal(f"{p} is a symlink — refusing rather than reading through it into content "
+                       "outside its own layer")
+    if os.path.isfile(p) and os.stat(p).st_nlink > 1:
+        raise Refusal(f"{p} has {os.stat(p).st_nlink} hard links — its content is reachable from "
+                       "another path on this filesystem too, so it cannot be confined to its own "
+                       "layer; refusing")
+
+
+def _refuse_unsafe_descendant(root, path):
+    """Refuse `path` if ANY component between `root` (exclusive) and `path` (inclusive) is a symlink
+    or a hard-linked file — coa SEND-BACK c203141 on PR #476: `_refuse_unsafe_link(path)` alone only
+    asks whether path's OWN final component is a link, silently resolving every component before it.
+    A symlinked `adapter/engagements` directory itself (not the engagement name beneath it) let
+    `seed_layers`/`seed_source_layers` join through it and read a DIFFERENT tree's content under this
+    adapter's label — `os.path.islink()` on the full joined path never saw it, because the leaf
+    ("alpha") genuinely isn't a link; the directory it sits in, one level up, is. `root` itself is
+    never checked (an operator's own adapter checkout is the trusted boundary here, the same way
+    CORE/ADAPTER/LOCAL roots already are elsewhere in this file) — only what THIS code joins onto it,
+    checked one path component at a time from the root down."""
+    root = os.path.normpath(root)
+    rel = os.path.relpath(path, root)
+    if rel == os.curdir or rel.startswith(os.pardir + os.sep) or rel == os.pardir:
+        return
+    accum = root
+    for part in rel.split(os.sep):
+        if not part or part == os.curdir:
+            continue
+        accum = os.path.join(accum, part)
+        _refuse_unsafe_link(accum)
+
+
 def layer_files(path):
+    _refuse_unsafe_link(path)
     if os.path.isfile(path):
         return [(os.path.basename(path), path)]
     found = []
-    for d, _, fs in os.walk(path):
+    top = True
+    for d, dirs, fs in os.walk(path):
+        if top:
+            # engagements/ is reserved: an ordinary walk of a layer's own directory never descends
+            # into it, so a client's engagement-scoped content cannot bleed into anyone's general
+            # render — the operator's own harness home included. A seed bundle opts a name back in
+            # explicitly, by walking that one subdirectory directly (see seed_layers).
+            dirs[:] = [x for x in dirs if x != SEED_ENGAGEMENTS_DIR]
+            top = False
+        for sub in dirs:
+            _refuse_unsafe_link(os.path.join(d, sub))
         for f in fs:
             if f.endswith(".md"):
                 full = os.path.join(d, f)
+                _refuse_unsafe_link(full)
                 found.append((os.path.relpath(full, path), full))
     found.sort(key=lambda rel_full: (rel_full[0] != "AGENTS.md", rel_full[0]))
     return found
@@ -196,7 +316,11 @@ def cmd_render_or_check_out(a):
         if not os.path.exists(path):
             print(f"error: {name} layer not found: {path}", file=sys.stderr)
             return 2
-    body = build_body(layers)
+    try:
+        body = build_body(layers)
+    except Refusal as e:
+        print(f"refused: {e}", file=sys.stderr)
+        return 2
     if not body:
         print("error: the layers contain no Markdown — refusing to render an empty instruction file",
               file=sys.stderr)
@@ -228,6 +352,294 @@ def cmd_render_or_check_out(a):
         print(f"LAYERS CHANGED  {a.out} is stale — re-render")
         return 1
     print(f"in sync  {a.out}")
+    return 0
+
+
+# --- seed bundles: a content-addressed, engagement-filtered render for an MCP server to serve ------
+
+def seed_layers(core, adapters, engagements):
+    """Ordered (label, path) layer pairs for a seed bundle: CORE org-wide, each ADAPTER's own
+    org-wide content (engagements/ excluded by layer_files), then — for each name actually in
+    `engagements` — that ADAPTER's engagements/<name>/ directory, if it has one. An adapter's
+    engagements/<other>/ is never named, so it is never walked and cannot reach a bundle that did
+    not ask for `other` (G8): the exclusion is by construction, not by a filter applied afterward."""
+    n = len(adapters)
+    layers = [("core", core)] + [(adapter_label(i, n), p) for i, p in enumerate(adapters, 1)]
+    for name in sorted(engagements):
+        for i, adapter in enumerate(adapters, 1):
+            eng_dir = os.path.join(adapter, SEED_ENGAGEMENTS_DIR, name)
+            if os.path.isdir(eng_dir):
+                _refuse_unsafe_descendant(adapter, eng_dir)
+                layers.append((f"{adapter_label(i, n)} · engagement:{name}", eng_dir))
+    return layers
+
+
+def _seed_slug(name):
+    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+
+
+def seed_sources(layers):
+    """{"label · relpath": sha256} for every file under each (label, path) layer. Keyed by LABEL and
+    the path relative to that layer's own root — never the render host's absolute filesystem path,
+    which would bake that host's directory layout (and anything it reveals: a username in a home
+    path, a checkout location) into bundle.json, a file that ships to clients. Two renders of the
+    same layers from two different checkouts on two different machines produce the same keys."""
+    out = {}
+    for label, path in layers:
+        for rel, full in layer_files(path):
+            out[f"{label} · {rel}"] = file_sha(full)
+    return out
+
+
+def seed_source_layers(core, adapters, engagements, filename):
+    """[(label, filepath), ...] for CORE's and each ADAPTER's seed/<filename>, then — for each name
+    actually in `engagements` — each ADAPTER's engagements/<name>/seed/<filename>, skipping any that
+    does not exist. Same ordering and same per-engagement inclusion rule as seed_layers, so content
+    sourced this way (map.md's rows, instructions-core.md) is exactly as engagement-filtered as
+    governance.md itself — one rule, applied to every bundle file, not re-derived per file."""
+    n = len(adapters)
+    candidates = [("core", os.path.join(core, SEED_SOURCES_DIR, filename))]
+    candidates += [(adapter_label(i, n), os.path.join(p, SEED_SOURCES_DIR, filename))
+                   for i, p in enumerate(adapters, 1)]
+    result = [(label, p) for label, p in candidates if os.path.isfile(p)]
+    for name in sorted(engagements):
+        for i, adapter in enumerate(adapters, 1):
+            p = os.path.join(adapter, SEED_ENGAGEMENTS_DIR, name, SEED_SOURCES_DIR, filename)
+            if os.path.isfile(p):
+                _refuse_unsafe_descendant(adapter, p)
+                result.append((f"{adapter_label(i, n)} · engagement:{name}", p))
+    return result
+
+
+def seed_map(core, adapters, engagements):
+    """map.md is WHERE THINGS LIVE (placement, repos, knowledge bases, landing page) — adapter-
+    authored content under seed/map.md, never the layer-provenance list that already lives in
+    bundle.json's own sources. Engagement rows come from that engagement's own seed/map.md, so an
+    out-of-set engagement's rows are excluded the same way its rules are."""
+    layers = seed_source_layers(core, adapters, engagements, SEED_MAP_FILE)
+    if not layers:
+        return "# Map — where this bundle's rules and knowledge bases live\n\n(no map sources declared)\n"
+    return build_body(layers)
+
+
+def seed_instructions_core(core, adapters):
+    """instructions-core.md: the non-negotiables a server embeds verbatim in `initialize.instructions`,
+    so they survive a client that never reads resources. Org-wide only — CORE and each ADAPTER's own
+    seed/instructions-core.md — never engagement-scoped: these are the floor, not a client's rules."""
+    layers = seed_source_layers(core, adapters, set(), SEED_INSTRUCTIONS_FILE)
+    return build_body(layers) if layers else ""
+
+
+def seed_readmes(layers):
+    """{relpath-in-bundle: text}, one per layer that carries its own top-level README.md."""
+    out = {}
+    for name, path in layers:
+        src = os.path.join(path, "README.md") if os.path.isdir(path) else None
+        if src and os.path.isfile(src):
+            with open(src, encoding="utf-8") as fh:
+                out[f"README-{_seed_slug(name)}.md"] = fh.read()
+    return out
+
+
+def seed_prompts(layers):
+    """{relpath-in-bundle: text} for every *.md under each layer's own prompts/ directory."""
+    out = {}
+    for name, path in layers:
+        pdir = os.path.join(path, "prompts") if os.path.isdir(path) else None
+        if pdir and os.path.isdir(pdir):
+            for rel, full in layer_files(pdir):
+                with open(full, encoding="utf-8") as fh:
+                    out[os.path.join("prompts", _seed_slug(name), rel)] = fh.read()
+    return out
+
+
+def core_tag(core):
+    r = _git(core, "describe", "--tags", "--always", "--dirty")
+    tag = r.stdout.strip()
+    return tag if r.returncode == 0 and tag else "unknown"
+
+
+def seed_redaction_clean(bdir, audience, has_adapter):
+    """(ok, output) for the RENDERED bundle directory, gated by CTA's audience ruling:
+    - `public`: the full gate — ANY finding at all refuses. exit 3 (the instance-name leg not
+      checked — no --private-patterns on this host) is not itself a finding, and stays allowed for a
+      CORE-ONLY render: core is public by construction, with no organisation's own names to miss.
+      An ADAPTER render under `public` is different (CISA, #283 c106374): with no private list, an
+      adapter's own client names pass the shape-only scan unnoticed and ship in the bundle — a G8 leak
+      on any machine or CI runner that simply never had the list, not a deliberate choice to publish
+      it. So exit 3 REFUSES whenever an adapter is present, even under `public` — the render must run
+      where the list lives, or be given one explicitly.
+    - `org:<id>`: a narrower gate that still blocks — zero SHAPE findings (a credential shape, a
+      ticket reference, a home path… is a defect whatever the audience), but an INSTANCE-NAME match
+      (kind "instance-name:<n>", from --private-patterns) is ALLOWED: the audience is the organisation
+      itself, so its own names in its own bundle are not a leak.
+
+    bundle.json is passed as its own explicit path in both cases, not folded into the `bdir` scan: a
+    bare directory argument to redaction-check walks Markdown files only (its own documented
+    contract), so a plain `redaction-check bdir` call silently never reads bundle.json at all — a
+    non-.md index file is exactly the kind of thing a shape scan is for, and skipping it by omission
+    is how a prior cut of this bundle shipped a host's absolute paths in bundle.json's own `sources`
+    field unnoticed."""
+    import subprocess
+    bundle_json = os.path.join(bdir, "bundle.json")
+    paths = [bdir] + ([bundle_json] if os.path.isfile(bundle_json) else [])
+    checker = os.path.join(ROOT, "bin", "redaction-check")
+
+    if audience == "public":
+        r = subprocess.run([sys.executable, checker, "--enforce", *paths], capture_output=True, text=True)
+        if r.returncode == 3 and has_adapter:
+            return False, ("the instance-name leg was NOT CHECKED (no --private-patterns on this host) "
+                            "and this render carries an adapter — a public bundle must never ship "
+                            "without that check. Render where the private list lives, or pass "
+                            "--private-patterns.\n" + (r.stdout + r.stderr).strip())
+        return r.returncode in (0, 3), (r.stdout + r.stderr).strip()
+
+    r = subprocess.run([sys.executable, checker, "--json", *paths], capture_output=True, text=True)
+    if r.returncode not in (0, 3):
+        return False, (r.stdout + r.stderr).strip()
+    try:
+        report = json.loads(r.stdout)
+    except ValueError:
+        return False, f"redaction-check --json produced unparseable output:\n{r.stdout}{r.stderr}"
+    shape_findings = [f for f in report.get("findings", [])
+                      if not str(f.get("kind", "")).startswith(SEED_INSTANCE_KIND_PREFIX)]
+    if shape_findings:
+        lines = "\n".join(f"{f['file']}:{f['line']}  {f['kind']}  {f['match']}" for f in shape_findings)
+        return False, f"shape finding(s) in an org bundle (instance names are allowed, shapes are not):\n{lines}"
+    return True, ""
+
+
+def build_seed_bundle(core, adapters, engagements):
+    """(files, sources): files is {relpath-in-bundle: text} — governance.md, map.md,
+    instructions-core.md (if any seed/instructions-core.md exists), and whatever README/prompts the
+    layers carry; sources is {"label · relpath": sha256} of every file that fed the bundle (see
+    seed_sources — never an absolute path), recorded so `check` can tell a stale bundle from a
+    current one without re-reading the bundle itself, and so bundle.json stays identical across two
+    renders of the same layers from two different checkouts.
+
+    Raises Refusal if instructions-core.md would exceed its budget — a server embeds it verbatim, so
+    an over-budget file is not something to ship and silently ignore."""
+    layers = seed_layers(core, adapters, engagements)
+    sources = seed_sources(layers)
+
+    files = {"governance.md": build_body(layers), "map.md": seed_map(core, adapters, engagements)}
+    sources.update(seed_sources(seed_source_layers(core, adapters, engagements, SEED_MAP_FILE)))
+
+    instructions = seed_instructions_core(core, adapters)
+    if instructions:
+        size = len(instructions.encode("utf-8"))
+        if size > SEED_INSTRUCTIONS_BUDGET:
+            raise Refusal(f"instructions-core.md is {size} bytes, over its {SEED_INSTRUCTIONS_BUDGET}-byte "
+                          "budget — trim the seed/instructions-core.md source(s), or raise the budget in "
+                          "the same change")
+        files["instructions-core.md"] = instructions
+        sources.update(seed_sources(seed_source_layers(core, adapters, set(), SEED_INSTRUCTIONS_FILE)))
+
+    files.update(seed_readmes(layers))
+    files.update(seed_prompts(layers))
+    return files, sources
+
+
+def bundle_hash(files, audience):
+    """Content-addressed: a sha256 over a sorted {relpath: sha256} manifest PLUS the audience, never
+    over anything that varies run to run (a timestamp, a path) — the one property the ticket's own
+    KAT needs: identical layers, engagement set AND audience hash identically, every time. Audience
+    is part of the hash input (CTA's audience ruling) so a `public` and an `org:<id>` bundle of
+    the same layers never land at the same directory — the cache key the audience gate depends on."""
+    manifest = {"audience": audience, "files": {rel: sha(text) for rel, text in files.items()}}
+    return sha(json.dumps(manifest, sort_keys=True, separators=(",", ":")))
+
+
+def cmd_render_or_check_seed(a):
+    core = a.core or os.path.join(ROOT, "core")
+    adapters = list(a.adapter)
+    engagements = set(a.engagement or [])
+    bad = sorted(n for n in engagements if not SEED_ENGAGEMENT_RX.match(n))
+    if bad:
+        print(f"error: --engagement name(s) {bad!r} are not on the allowed shape (letters, digits, "
+              "'_', '-' or '#', starting with a letter or digit) — refused, since this name joins a "
+              "directory path", file=sys.stderr)
+        return 2
+    named = [("core", core)] + [(adapter_label(i, len(adapters)), p) for i, p in enumerate(adapters, 1)]
+    for name, path in named:
+        if not os.path.exists(path):
+            print(f"error: {name} layer not found: {path}", file=sys.stderr)
+            return 2
+
+    # CTA's audience ruling: an adapter render with no declared audience is refused — nobody
+    # gets a private bundle by accident. A core-only render has nothing of an organisation's own to
+    # expose, so it defaults to public rather than demanding a flag for the common case.
+    audience = a.audience
+    if audience is None:
+        if adapters:
+            print("error: an adapter render needs --audience public or --audience org:<id> — nobody "
+                  "gets a private bundle by accident", file=sys.stderr)
+            return 2
+        audience = "public"
+    elif not SEED_AUDIENCE_RX.match(audience):
+        print(f"error: --audience must be `public` or `org:<id>`, got {audience!r}", file=sys.stderr)
+        return 2
+
+    try:
+        files, sources = build_seed_bundle(core, adapters, engagements)
+    except Refusal as e:
+        print(f"refused: {e}", file=sys.stderr)
+        return 2
+    h = bundle_hash(files, audience)
+    bdir = os.path.join(a.out, h)
+
+    if a.command == "render":
+        for rel, text in files.items():
+            dest = os.path.join(bdir, rel)
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            tmp = dest + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                fh.write(text)
+            os.replace(tmp, dest)
+        # bundle.json is written BEFORE the redaction scan, not after: the scan must cover every file
+        # that ships, index included, and a file that does not exist yet cannot be scanned.
+        index = {
+            "bundle_hash": h,
+            "audience": audience,
+            "core_tag": core_tag(core),
+            "engagements": sorted(engagements),
+            "files": {rel: sha(text) for rel, text in files.items()},
+            "sources": sources,
+            "rendered_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
+        write_json(os.path.join(bdir, "bundle.json"), index)
+        clean, output = seed_redaction_clean(bdir, audience, bool(adapters))
+        if not clean:
+            shutil.rmtree(bdir, ignore_errors=True)
+            print(f"refused: redaction-check found something in the rendered bundle — it ships to "
+                  f"clients, so this is a build failure, not a notice:\n{output}", file=sys.stderr)
+            return 2
+        print(f"rendered seed bundle {h} (audience {audience}, {len(files)} file(s), "
+              f"{len(engagements)} engagement(s)) → {bdir}")
+        return 0
+
+    # check: a bundle for the CURRENT layers and engagement set is content-addressed by
+    # construction, so staleness shows up as the expected directory simply not existing yet.
+    idx_path = os.path.join(bdir, "bundle.json")
+    if not os.path.isfile(idx_path):
+        print(f"LAYERS CHANGED  no bundle at {bdir} for the current layers and engagement set — re-render")
+        return 1
+    with open(idx_path, encoding="utf-8") as fh:
+        index = json.load(fh)
+    if index.get("sources") != sources:
+        print(f"LAYERS CHANGED  {bdir} — a source changed since this bundle was rendered — re-render")
+        return 1
+    for rel, text in files.items():
+        dest = os.path.join(bdir, rel)
+        if not os.path.isfile(dest):
+            print(f"MISSING  {dest} — re-render")
+            return 1
+        with open(dest, encoding="utf-8") as fh:
+            on_disk = fh.read()
+        if on_disk != text:
+            print(f"EDITED BY HAND  {dest} — move the change into a layer, then re-render")
+            return 1
+    print(f"in sync  {bdir}")
     return 0
 
 
@@ -1511,11 +1923,26 @@ def main():
             p.add_argument("--out", required=True)
         else:
             target = p.add_mutually_exclusive_group(required=True)
-            target.add_argument("--out", help="check one rendered file against the layers given")
+            target.add_argument("--out", help="check one rendered file, or (--target seed) one seed root, "
+                                              "against the layers given")
             target.add_argument("--home", help="check every output of an install against its recorded sources")
         p.add_argument("--core", help="default: this repository's core/")
         p.add_argument("--adapter", action="append", default=[], help="repeatable; later adapters win")
         p.add_argument("--local")
+        p.add_argument("--target", choices=("file", "seed"), default="file",
+                       help="file (default): one rendered instruction file at --out. "
+                            "seed: a content-addressed bundle (governance.md, map.md, READMEs, "
+                            "prompts) under --out/<bundle-hash>/, filtered to --engagement")
+        p.add_argument("--engagement", action="append", default=[],
+                       help="repeatable; --target seed only. Bundle content depends ONLY on this "
+                            "set (G8) — omit it entirely for organisation-wide content with no "
+                            "client engagement content at all")
+        p.add_argument("--audience",
+                       help="--target seed only: `public` or `org:<id>`. Required with --adapter — "
+                            "an adapter render with no --audience is refused. public keeps the full "
+                            "redaction gate; org:<id> allows instance names but still refuses any "
+                            "shape finding. Part of the bundle hash: public and org:<id> never share "
+                            "one. A core-only render defaults to public")
     p = sub.add_parser("install")
     p.add_argument("--home", required=True, help="the home directory to install into; never defaulted")
     p.add_argument("--adapter", action="append", required=True, help="repeatable; later adapters win")
@@ -1556,6 +1983,11 @@ def main():
             print("error: check --home re-derives from the recorded install; do not pass layers", file=sys.stderr)
             return 2
         return cmd_check_home(a)
+    if a.command in ("render", "check") and a.target == "seed":
+        if getattr(a, "local", None):
+            print("error: --target seed never takes --local — LOCAL never leaves the machine", file=sys.stderr)
+            return 2
+        return cmd_render_or_check_seed(a)
     if a.command in ("render", "check"):
         return cmd_render_or_check_out(a)
     return {"install": cmd_install, "restore": cmd_restore, "discover": cmd_discover,

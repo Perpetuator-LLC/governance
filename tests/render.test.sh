@@ -78,6 +78,32 @@ check "…and check with the same adapters is in sync" "[ '$rc' = '0' ]"
 rc="$(gov check --out "$TMP/MULTI.md" --core "$TMP/core" --adapter "$TMP/adapter2" --adapter "$TMP/adapter" --local "$TMP/local.md")"
 check "…while the same adapters in another order are drift" "[ '$rc' = '1' ]"
 
+# --- cisa 202861, coa SEND-BACK on PR #473: a symlink or a hard link reads content from outside
+#     its own layer under that layer's label — the same walk the seed bundle (render --target seed)
+#     uses, so the ordinary render needs the identical refusal. --------------------------------------
+mkdir -p "$TMP/linked/sub"
+echo "# linked core"    > "$TMP/linked/AGENTS.md"
+echo "secret outside the tree" > "$TMP/outside.md"
+ln -s "$TMP/outside.md" "$TMP/linked/sub/via-link.md"
+rc="$(gov render --out "$TMP/LINK.md" --core "$TMP/linked")"
+check "a symlinked .md file, nested inside a layer, is refused (exit 2)" \
+  "[ '$rc' = '2' ] && grep -qi 'symlink' '$TMP/stderr'"
+check "...and the linked-to content never reaches a rendered file" "[ ! -f '$TMP/LINK.md' ]"
+rm "$TMP/linked/sub/via-link.md"
+
+ln -s "$TMP/linked/sub" "$TMP/linked/sub-link"
+rc="$(gov render --out "$TMP/LINKDIR.md" --core "$TMP/linked")"
+check "a symlinked subdirectory is refused (exit 2)" "[ '$rc' = '2' ] && grep -qi 'symlink' '$TMP/stderr'"
+rm "$TMP/linked/sub-link"
+
+ln "$TMP/outside.md" "$TMP/linked/sub/hardlinked.md"
+rc="$(gov render --out "$TMP/HARDLINK.md" --core "$TMP/linked")"
+check "a hard-linked .md file (nlink > 1) is refused (exit 2)" "[ '$rc' = '2' ] && grep -qi 'hard link' '$TMP/stderr'"
+rm "$TMP/linked/sub/hardlinked.md"
+
+rc="$(gov render --out "$TMP/CLEAN.md" --core "$TMP/linked")"
+check "control: the same layer with no link at all renders cleanly (exit 0)" "[ '$rc' = '0' ]"
+
 # --- this repository's own core renders and checks ------------------------------------
 rc="$(gov render --out "$TMP/SELF.md")"
 check "THIS core renders" "[ '$rc' = '0' ]"
