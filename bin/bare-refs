@@ -8,9 +8,9 @@ repository links an unrelated item (core operations.md → "Git refs in human-fa
 finds every candidate, for a sweep or a reviewer to judge.
 
 What counts as bare, matching what the forge autolinks:
-  - `#N` not preceded by a word character or a hyphen (`ABC#12`, `-#12` and `owner/repo#12` are
+  - `#N` not preceded by a word character or a hyphen (`ABC#N`, `-#N` and `owner/repo#N` are
     not bare);
-  - a `#N` straight after a SLASH is bare: `ADR-002/#16` and `#229/#239` both link, and a scan that
+  - a `#N` straight after a SLASH is bare: `ADR-002/#N` and `#N/#N` both link, and a scan that
     skipped them missed a real cross-repository mistake;
   - text inside inline code, fenced code blocks and URLs is skipped: the forge links none of it.
 

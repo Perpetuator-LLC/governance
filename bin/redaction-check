@@ -14,12 +14,6 @@ SKIPPED and the exit code says so. Do not give CI access to the private list: a 
 requests runs code the author controls, so granting it the list lets any pull request read it. Run the
 full check where the list already lives.
 
-A TEST FIXTURE IS NOT LIVE RULE TEXT. tests/*.test.sh files are exempt from the built-in SHAPE legs
-only (a mutation-coverage suite needs a concrete config filename or ticket reference on the line its
-assertion reads, the same way a known-bad control needs the real shape to prove a gate fires on it). The
-private-name leg still reads every line of every test file: a real instance name is exactly as public
-in a fixture as in prose, and this exemption must never widen into one.
-
 PRIVATE LIST FORMAT: a Markdown note with the patterns in one fence tagged ```redaction-instances or
 ```household-patterns (the shared tag a household-routing tool also reads, so one private list serves
 both), or a plain file with one pattern per line. `#` starts a comment; a `literal:` prefix means "a
@@ -29,16 +23,48 @@ whole-word. A Markdown file WITHOUT a recognised fence is refused, because prose
 that match ordinary English.
 
 COMMIT MESSAGES ARE PUBLISHED TOO. --commits RANGE scans the message of every commit in a git range
-(merges included) instead of files: the name leg, plus only the personal-data shapes (a message may
-cite its ticket). A range git refuses exits 2; an empty range is a real, clean answer.
+(merges included) instead of files: the name leg, the cross-repo-ticket-ref leg, plus only the
+personal-data shapes (a message may cite its own ticket). A range git refuses exits 2; an empty range
+is a real, clean answer.
 
-Usage:  redaction-check [--enforce] [--private-patterns FILE] [--json] [PATHS...]
-        redaction-check [--enforce] [--private-patterns FILE] [--json] --commits RANGE
+THE CORE LINKS ONE WAY ONLY. A `<repo>#N` or `owner/repo#N` reference discloses that OTHER repository's
+existence and numbering, unless `<repo>` is on the --public-repos allow-list (a plain file, one name
+per line, or Markdown fenced ```public-repos — the same shape as the private list, holding public names
+instead). No list given means every non-allow-listed name is a finding: this leg fails closed, the same
+as the instance-name leg fails closed by reporting SKIPPED rather than clean. Unlike the instance-name
+leg, this one needs no private data to run, so there is no "not checked" state for it — only found or
+not found. It also catches a full issue/pull-request URL naming another repository, and a reference
+split across a line wrap.
+
+THE CORE'S OWN NAME (derived from `git rev-parse --show-toplevel`, override with --core-name) is
+excluded ONLY in a commit message — a message may still cite its own ticket, the same latitude
+MESSAGE_SHAPES already gives the personal-data shapes. In a FILE, the core's own name is a finding too
+("self-refs go", cisa SEND-BACK c203642): the same rule the pre-existing
+ticket-ref SHAPE already applies to files, now held consistently by this leg as well. This leg runs
+over files AND commit messages alike — unlike the shapes in MESSAGE_SHAPES, which a commit message is
+exempt from most of, it is not one of the personal-data shapes above and is always applied.
+
+A TEST FIXTURE IS NOT LIVE RULE TEXT, FOR A SHAPE. tests/*.test.sh files are exempt from the built-in
+SHAPE legs (a mutation-coverage suite needs a concrete config filename or ticket reference on the line
+its assertion reads, the same way a known-bad control needs the real shape to prove a gate fires on
+it) — EXCEPT the cross-repo-ticket-ref leg, which this exemption does NOT cover (cisa SEND-BACK
+202940): a real repository name in a test fixture discloses exactly as much as
+one in prose, the same reasoning that already keeps the private-name leg reading every test file.
+Write a test fixture's own repository-shaped names so this leg reads them correctly — on a test-only
+--public-repos allow-list, built at runtime from parts, or (for the self-reference case) matching
+--core-name — rather than asking this leg to look away from the file they sit in.
+
+Usage:  redaction-check [--enforce] [--private-patterns FILE] [--public-repos FILE] [--core-name NAME]
+                        [--json] [PATHS...]
+        redaction-check [--enforce] [--private-patterns FILE] [--public-repos FILE] [--core-name NAME]
+                        [--json] --commits RANGE
         default PATHS: README.md core adapter-template agents templates   (Markdown files only)
         env GOVERNANCE_PRIVATE_PATTERNS is used when --private-patterns is not given, and
         ~/.governance/private-patterns (a file, or a symlink to the note in the private layer) when
         neither is: a leg that runs only when someone remembers a flag is a report, not a gate.
         The machine-local default never exists on a CI runner, so CI stays as it is.
+        --core-name defaults to the basename of `git rev-parse --show-toplevel`; pass it explicitly
+        when scanning a checkout not named after the core (a scratch fixture, a renamed clone).
 Exit:   0 clean, or findings without --enforce · 1 findings with --enforce · 2 cannot run ·
         3 the instance-name leg was not checked
 """
@@ -67,20 +93,51 @@ SHAPE_PATTERNS = [
      "a government/registration identifier — personal or entity data"),
 ]
 
+# <repo>#N / owner/repo#N: matched broadly here, then FILTERED in cross_repo_findings() against the
+# core's own name and the --public-repos allow-list — neither name lives in this pattern, both are
+# runtime values. The owner/ prefix, when present, is not itself checked: only the name before '#' is
+# what discloses a repository's existence. No space is allowed between the name and '#' ("name #N" is
+# a near miss, left uncaught, matching the pre-existing ticket-ref shape above); GH-N and !N carry no
+# repository name of their own, so they are out of scope by construction (neither has a '#' adjacent
+# to a name this pattern would match).
+CROSS_REPO_RX = re.compile(r"(?<![\w/#-])(?:[A-Za-z][\w.-]*/)?([A-Za-z][\w.-]*)#(\d{1,6})\b")
+# A numeric URL fragment ("…/page#2812") is not a ticket reference. The lookbehind above already
+# refuses a name directly preceded by '/' (a URL path segment), so this only catches the remaining
+# gap: a bare domain with no path at all, immediately followed by a numeric fragment (the domain's
+# last label reads as the "name" otherwise). Scanned back from the match to the nearest whitespace
+# (never across it — a scheme from an earlier URL on the same line must not reach across unrelated
+# text).
+URL_SCHEME_RX = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://")
+# A full URL to another repository's issue/pull/comment discloses the same repository name as the
+# bare <repo>#N form, plus the host — cisa SEND-BACK 202940: an owner/repo
+# path segment immediately followed by issues/pulls/pull/<N> (an issue or pull-request URL, with or
+# without a #issuecomment-<N> fragment — the fragment is just trailing text on a URL this already
+# matches, so it needs no pattern of its own). Unlike CROSS_REPO_RX the owner segment here is NOT
+# optional: a bare "name#N" with no path at all is the other pattern's job.
+URL_REPO_RX = re.compile(
+    r"https?://[^\s/]+/([A-Za-z0-9][\w.-]*)/([A-Za-z][\w.-]*)/(?:issues|pulls?|pull)/\d+\b[^\s)]*",
+    re.IGNORECASE)
+PUBLIC_REPO_FENCE_TAGS = ("public-repos",)
+
 # A fence marker and a shell-prompt illustration line carry no prose of their own; a checker that
 # flags its own formatting trains people to ignore it. A `#` or `//` COMMENT line, and a Markdown
 # ATX HEADING (which also starts with `#`), are NOT exempted: a Markdown heading is prose, and a
 # comment inside a fenced example is exactly where a pasted "context" ticket ref or service name
-# leaks, the same as prose does.
+# leaks, the same as prose does. The cross-repo-ticket-ref leg gets this too — a reference in a
+# heading or a comment discloses exactly as much as one in prose.
 SKIP_LINE = re.compile(r"^\s{4,}[$>]|^\s*```")
 # A test's own FIXTURE data is not live rule text: a mutation-coverage suite asserting that one named
 # config file is blocked and a sibling is not needs the concrete filenames on the line the assertion
 # reads, the same way a known-bad control needs the real shape to prove the gate fires on it. Scoped
 # to tests/*.test.sh only
 # (not every *.sh, not nested subdirectories) — widening it further would exempt hook scripts that
-# ARE live rule text. The private-name leg is NOT part of this exemption: a real instance name is just
-# as public inside a fixture as inside prose, so every line of every file still gets it (the same split
-# SKIP_LINE already makes per line, here made per file instead).
+# ARE live rule text. The private-name leg is NOT part of this exemption, for the same reason: a real
+# instance name is just as public inside a fixture as inside prose, so every line of every file still
+# gets it (the same split SKIP_LINE already makes per line, here made per file instead). Nor is the
+# cross-repo-ticket-ref leg (cisa SEND-BACK 202940): a real repository name
+# discloses exactly as much from inside a test fixture. A fixture that needs a repository-shaped name
+# builds it at runtime from parts, declares it on a test-only --public-repos list, or matches it to
+# --core-name for the self-reference case — see cross_repo_findings() below.
 TEST_FIXTURE_FILE = re.compile(r"(^|/)tests/[^/]+\.test\.sh$")
 # A commit message is a RECORD, not a rule: it cites its ticket (tracing up) and may name a workflow
 # file it changed. Only the shapes that are personal or identifying data apply to it.
@@ -169,6 +226,124 @@ def load_private(path):
     return pats, f"{len(pats)} pattern(s)"
 
 
+def load_public_repos(path):
+    """→ (names, note). names is a set of lower-cased repository names the installation allows a
+    <repo>#N / owner/repo#N reference to name — in a file, that includes the core's own name too,
+    since this list is the ONLY exclusion there (see cross_repo_findings' own exclude_self doc).
+    Unlike load_private, there is no "not checked" state here: no list given is a real, strict
+    answer — the empty set — not an unchecked one, because this leg's whole point is to fail closed
+    by default."""
+    if not path:
+        return set(), "no --public-repos given (every non-allow-listed name is a finding in files)"
+    if not os.path.isfile(path):
+        print(f"warning: --public-repos file not found: {path} — treating as empty "
+              "(every non-allow-listed name is a finding in files)", file=sys.stderr)
+        return set(), "file not found, treated as empty"
+    with open(path, encoding="utf-8") as fh:
+        raw = fh.read()
+    lines, status = fenced_lines(raw, tags=PUBLIC_REPO_FENCE_TAGS)
+    if status == "no-fence":
+        lines = list(enumerate(raw.splitlines(), 1))
+    names = {line.strip().lower() for _, line in lines if line.strip() and not line.strip().startswith("#")}
+    return names, f"{len(names)} name(s)"
+
+
+def core_repo_name():
+    """The core's own public name — the basename of ITS OWN git working tree root, resolved from
+    where THIS SCRIPT lives on disk, never from the caller's current working directory (coa C1,
+    coa SEND-BACK c202950): `git rev-parse --show-toplevel` answers for whatever
+    repository CONTAINS THE CWD, so running this checker with a CWD inside some other repository —
+    or inside a worktree whose directory is not named after the core — silently named that other
+    repository, or no repository at all, as "core". Pinning `cwd` to this file's own directory makes
+    the answer a property of the checker's OWN install location, independent of the caller. This is
+    not private data (it is the repository's own URL); deriving it instead of embedding a literal
+    keeps this checker correct unmodified wherever the core itself happens to be checked out. None
+    when git cannot answer (not a git checkout, or no working tree)."""
+    try:
+        out = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True,
+                              cwd=os.path.dirname(os.path.abspath(__file__)))
+    except OSError:
+        return None
+    if out.returncode != 0:
+        return None
+    top = out.stdout.strip()
+    return os.path.basename(top) if top else None
+
+
+def _preceded_by_url(line, start):
+    """True when `start` sits inside the same unbroken run of non-whitespace as an earlier scheme://,
+    so a URL's own fragment is never read as a ticket reference."""
+    j = start
+    while j > 0 and not line[j - 1].isspace():
+        j -= 1
+    return bool(URL_SCHEME_RX.search(line[j:start]))
+
+
+def cross_repo_findings(name, all_lines, core_name, public_repos, exclude_self):
+    """Every disclosure of a repository other than the core, across `all_lines` (the whole file or
+    commit message, as a list — not a generator, so a wrap-spanning match can look at the next line):
+    a bare <repo>#N / owner/repo#N reference, a full issue/pull-request URL naming another
+    repository, or either shape split by a line wrap. Excludes the --public-repos allow-list (case-
+    insensitive) and a numeric URL fragment always; excludes the core's OWN name only when
+    `exclude_self` is True.
+
+    `exclude_self` is True for commit messages, False for files — "self-refs go", cisa's SEND-BACK
+    c203642: in a FILE, every `<repo>#N` is a finding,
+    the core's own name included (the same rule the pre-existing `ticket-ref` SHAPE already applies
+    to files); a commit message may still cite its own ticket, the same latitude MESSAGE_SHAPES
+    already gives the personal-data shapes. Only ANOTHER repository's reference is excluded nowhere.
+
+    Respects SKIP_LINE on either line of a would-be match, the same as every other SHAPE — but unlike
+    a SHAPE, this leg is NEVER exempted by TEST_FIXTURE_FILE: a real repository name in a test fixture
+    discloses exactly as much as one in prose (cisa SEND-BACK 202940)."""
+    excluded = set(public_repos)
+    if exclude_self and core_name:
+        excluded.add(core_name.lower())
+    out = []
+
+    def emit(n, match_text):
+        out.append({"file": name, "line": n, "kind": "cross-repo-ticket-ref", "match": match_text,
+                     "why": "a reference to another repository's ticket — the core links one way only"})
+
+    for i, line in enumerate(all_lines):
+        if SKIP_LINE.match(line):
+            continue
+        n = i + 1
+        for m in CROSS_REPO_RX.finditer(line):
+            if m.group(1).lower() in excluded or _preceded_by_url(line, m.start()):
+                continue
+            emit(n, m.group(0))
+        for m in URL_REPO_RX.finditer(line):
+            if m.group(2).lower() in excluded:
+                continue
+            emit(n, m.group(0))
+        # A reference can be split by a line wrap, either right at the '#' (<name>\n#<N>) or right
+        # after it (<name>#\n<N>) -- join this line's tail to the next line's head WITH NOTHING IN
+        # BETWEEN (no \w character class here ever matches a literal newline, so a joined string that
+        # kept it would just stop the match at the line break instead of spanning it) and look for a
+        # match that STRADDLES the join point; one fully inside either line on its own is already
+        # found above, and reporting it again here would double it. The reported match text reads as
+        # an ordinary unwrapped reference (the newline is gone, not replaced by anything) -- the
+        # `line` number still names where the wrap started.
+        #
+        # The boundary must sit AT the '#' or right after it -- not merely somewhere inside the
+        # match -- or ordinary word-wrapped prose false-positives: a wrap normally replaces the space
+        # between two words with a newline, so joining with nothing in between silently deletes that
+        # space, and two unrelated words either side of the wrap would otherwise fuse into one bogus
+        # repo name (a plain word immediately before an unrelated "<name>#<N>" starting the next line).
+        if i + 1 < len(all_lines) and not SKIP_LINE.match(all_lines[i + 1]):
+            boundary = len(line.rstrip("\n"))
+            joined = line.rstrip("\n") + all_lines[i + 1]
+            for m in CROSS_REPO_RX.finditer(joined):
+                hash_pos = m.group(0).index("#") + m.start()
+                if boundary not in (hash_pos, hash_pos + 1):
+                    continue
+                if m.group(1).lower() in excluded or _preceded_by_url(joined, m.start()):
+                    continue
+                emit(n, m.group(0))
+    return out
+
+
 def expand(paths):
     """Directories → the Markdown files under them. A directory must never count as one unreadable
     file: that reports a clean scan of nothing."""
@@ -196,16 +371,24 @@ def scan_lines(name, lines, shapes, private):
     return findings
 
 
-def scan(paths, shapes, private):
+def scan(paths, shapes, private, core_name, public_repos):
     findings, unreadable = [], []
     for path in paths:
-        file_shapes = [] if TEST_FIXTURE_FILE.search(path.replace(os.sep, "/")) else shapes
+        is_fixture = TEST_FIXTURE_FILE.search(path.replace(os.sep, "/"))
+        file_shapes = [] if is_fixture else shapes
         try:
             with open(path, encoding="utf-8", errors="ignore") as fh:
-                findings += scan_lines(path, fh, file_shapes, private)
+                lines = fh.readlines()
         except OSError as e:
             print(f"error: cannot read {path}: {e}", file=sys.stderr)
             unreadable.append(path)
+            continue
+        findings += scan_lines(path, lines, file_shapes, private)
+        # cross_repo_findings runs on every path, fixture or not (see its own docstring): unlike a
+        # SHAPE, a disclosed repository name is no less real for sitting in a test fixture.
+        # exclude_self=False: in a FILE, the core's own name is a finding too (cisa SEND-BACK
+        # c203642) — only --public-repos excludes anything here.
+        findings += cross_repo_findings(path, lines, core_name, public_repos, exclude_self=False)
     return findings, unreadable
 
 
@@ -235,6 +418,8 @@ def main():
     ap.add_argument("paths", nargs="*")
     ap.add_argument("--enforce", action="store_true")
     ap.add_argument("--private-patterns", default=os.environ.get("GOVERNANCE_PRIVATE_PATTERNS") or None)
+    ap.add_argument("--public-repos", metavar="FILE")
+    ap.add_argument("--core-name", metavar="NAME")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--commits", metavar="RANGE")
     ap.add_argument("-h", "--help", action="store_true")
@@ -273,13 +458,23 @@ def main():
     private, note = load_private(source)
     if private is not None and source == DEFAULT_PRIVATE:
         note += f" from {DEFAULT_PRIVATE}"
+    core_name = a.core_name or core_repo_name()
+    public_repos, repo_note = load_public_repos(a.public_repos)
+    if core_name:
+        repo_note += f" — core name {core_name!r}"
+    else:
+        repo_note += " — core name unknown (not a git checkout; every non-allow-listed name is a finding)"
     if a.commits:
         shapes = [p for p in SHAPE_PATTERNS if p[0] in MESSAGE_SHAPES]
         findings = []
         for sha, body in msgs:
-            findings += scan_lines(f"commit:{sha[:12]}", body.splitlines(), shapes, private or [])
+            lines = body.splitlines()
+            findings += scan_lines(f"commit:{sha[:12]}", lines, shapes, private or [])
+            # exclude_self=True: a commit message may still cite its own ticket (cisa SEND-BACK
+            # c203642), the same latitude MESSAGE_SHAPES already gives the personal-data shapes.
+            findings += cross_repo_findings(f"commit:{sha[:12]}", lines, core_name, public_repos, exclude_self=True)
     else:
-        findings, unreadable = scan(paths, SHAPE_PATTERNS, private or [])
+        findings, unreadable = scan(paths, SHAPE_PATTERNS, private or [], core_name, public_repos)
         if unreadable:
             print(f"refusing to report: {len(unreadable)} of {len(paths)} path(s) could not be read.", file=sys.stderr)
             return 2
@@ -287,10 +482,12 @@ def main():
     if a.json:
         print(json.dumps({"findings": findings, ("commits_scanned" if a.commits else "files_scanned"): count,
                           "instance_leg": "skipped" if private is None else "ran",
-                          "instance_note": note, "enforce": a.enforce}, indent=2))
+                          "instance_note": note,
+                          "cross_repo_note": repo_note, "enforce": a.enforce}, indent=2))
     else:
         print(f"redaction-check — {count} {unit}, {len(findings)} finding(s)")
         print(f"  instance-name leg: {'SKIPPED — ' if private is None else 'ran — '}{note}")
+        print(f"  cross-repo-ticket-ref leg: ran — {repo_note}")
         by_kind = {}
         for f in findings:
             by_kind.setdefault(f["kind"], []).append(f)

@@ -1,0 +1,24 @@
+# Synthetic repository names used across test fixtures (bin/bare-refs, bin/redaction-check), so the
+# CI redaction gate's cross-repo-ticket-ref leg does not flag them when it scans tests/*.test.sh files
+# as plain text -- none of these names a real repository. A fixture introducing a new one adds it here
+# rather than widening any code-level exemption: this leg is deliberately NOT exempted by file type,
+# the same way the private-name leg never is.
+widget
+fixture-core
+acme-widgets
+other-repo
+my-repo_v2.x
+repo
+abc
+x-
+billing
+host
+acme-core
+# The four below are not fixture NAMES at all: the wrap-detection leg joins each line's tail to the
+# next line's head with nothing between them, which also catches two semantically UNRELATED adjacent
+# fixture lines that happen to butt a word against a '#digits' line start (tests/bare-refs.test.sh's
+# own multi-line reference fixtures). Each is the exact accidental join text, not a real name.
+decided
+landedabc
+poolbilling
+repohost

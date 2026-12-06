@@ -53,26 +53,57 @@ jobs:
           # An empty glob would pass having checked nothing. Raise when files are added; never lower.
           [ "$n" -ge 30 ] || { echo "::error::only $n files parse-checked, expected >= 30; discovery is broken"; exit 1; }
 
-      # REDACTION GATE: the SHAPE leg only. The PRIVATE-NAME leg never runs here, by design: it needs the
-      # maintainers' inventory of instance names, and CI is the wrong place for that list. A runner prints
-      # a multi-line secret unmasked and any merged step can print it transformed, so no mask protects it.
-      # The control moves to the data: the name leg runs where the list lives, on the
-      # maintainer's machine (`redaction-check` reads ~/.governance/private-patterns by default) and in
-      # this repo's pre-push hook, which refuses a push when the list is missing. Here it reports NOT
-      # CHECKED (exit 3) on every run, as a notice: a scan that could not look is never reported clean.
-      - name: Redaction gate (shape leg; private-name leg runs on the maintainer's machine)
+      # REDACTION GATE: the SHAPE legs (cross-repo-ticket-ref included) only. The PRIVATE-NAME leg never
+      # runs here, by design: it needs the maintainers' inventory of instance names, and CI is the wrong
+      # place for that list. A runner prints a multi-line secret unmasked and any merged step can print
+      # it transformed, so no mask protects it. The control moves to the data: the name leg runs where
+      # the list lives, on the maintainer's machine (`redaction-check` reads ~/.governance/private-patterns
+      # by default) and in this repo's pre-push hook, which refuses a push when the list is missing. Here
+      # it reports NOT CHECKED (exit 3) on every run, as a notice: a scan that could not look is never
+      # reported clean.
+      #
+      # --core-name: pinned explicitly rather than left to redaction-check's own default (the basename of
+      # `git rev-parse --show-toplevel`, run from the checker's own directory) — a runner's checkout
+      # directory name is this workflow's own choice, not a property worth depending on silently.
+      #
+      # --public-repos: tests/fixtures/public-repos-test-only.txt. cross-repo-ticket-ref is the ONE SHAPE
+      # leg the tests/*.test.sh carve-out does NOT cover (a real repository name discloses exactly as
+      # much from inside a test fixture as from prose) — so a test file's own synthetic
+      # repository-shaped fixture data is declared there, same as a fixture needing a private-list
+      # match declares it in its own --private-patterns file, rather than widening any exemption in
+      # the checker itself.
+      - name: Redaction gate (shape legs; private-name leg runs on the maintainer's machine)
         run: |
           # The runner executes this under `bash -e`: a bare `cmd; rc=$?` aborts before rc is read.
           set -uo pipefail
-          # No special-case exclusion for this checker's own test file: redaction-check itself now
-          # exempts every tests/*.test.sh from the SHAPE legs (fixture data, not live rule text), so
-          # this file is scanned like any other.
           files=$(git ls-files | grep -E '\.(md|sh|py|json|ya?ml)$|^bin/|^hooks/')
-          rc=0; python3 bin/redaction-check --enforce $files || rc=$?
+          rc=0; python3 bin/redaction-check --enforce --core-name governance \
+            --public-repos tests/fixtures/public-repos-test-only.txt $files || rc=$?
           echo "redaction-check exit $rc (0 clean · 1 findings · 2 cannot run · 3 private leg not checked)"
           case "$rc" in
             0) ;;
             3) echo "::notice::private-name leg NOT CHECKED in CI (by design); it runs on the maintainer's machine and in the pre-push hook" ;;
+            *) exit 1 ;;
+          esac
+
+      # REDACTION GATE: commit messages, for the PULL REQUEST'S OWN range: a commit message is
+      # published the moment it is pushed, before any merge, and the files-only step above never
+      # reads one — exactly the gap that let a private repository's ticket references reach
+      # main-bound commit messages unflagged on a past branch. cross-repo-ticket-ref needs no private
+      # list to run (it fails closed with none), so this step runs on every pull request, not only
+      # where the instance-name list lives.
+      - name: Redaction gate (commit messages, this pull request's range)
+        if: github.event_name == 'pull_request'
+        run: |
+          set -euo pipefail
+          base="${{ github.base_ref }}"
+          git fetch -q origin "+refs/heads/$base:refs/remotes/origin/$base"
+          rc=0
+          python3 bin/redaction-check --enforce --core-name governance \
+            --commits "origin/$base..${{ github.event.pull_request.head.sha }}" || rc=$?
+          echo "redaction-check --commits exit $rc (0 clean · 1 findings · 2 cannot run · 3 private leg not checked)"
+          case "$rc" in
+            0|3) ;;
             *) exit 1 ;;
           esac
 
