@@ -106,6 +106,259 @@ if [[ "$tool" != "Bash" ]] \
   deny credential-mint "this runs a credential login or token command outside your own sandboxed shell, where it would create or print a credential in a session the human did not choose to open. Ask the human to run it themselves."
 fi
 
+# Block TURNING ON SSH connection multiplexing for a presence-gated key. While a connection master
+# stays open, every process running as this user reaches the host over the already-authenticated
+# connection, with no new presence check — one touch on a presence-gated key (a hardware or
+# secure-enclave key) then authorizes every later command that rides the same master, including one
+# from a different session on the same account.
+#
+# coa DIRECTION on PR #438 (c201616) / cisa's confirming ruling (c201620) — r5, the FINAL shape, after
+# three denylist rounds (c189241, c201426, c201456, c201553) each closed the forms the LAST verdict
+# found and the next gate found more (bundled short flags, wrappers, an absolute path, a subshell, a
+# leading VAR=value, $(...)/backtick substitutions, reserved words, rsync -e/--rsh, a mis-typed flag
+# character ssh's own getopt would still accept). Shell grammar is open-ended; a hook that parses for
+# BAD ssh invocations will always miss one, and an over-broad rule that is obeyed is worse than none —
+# it reads as a control. This is now an ALLOWLIST that fails closed:
+#
+#   Anything the command mentions — a bare `ssh`/`scp`/`sftp` word anywhere, `rsync` combined with its
+#   remote-shell flag (`-e`/`--rsh`), `GIT_SSH*`, or `core.sshCommand` — is REFUSED unless the WHOLE
+#   command is a plain `&&`/`;`-joined sequence of calls each EXACTLY shaped
+#       ssh [-o key=value]... <host> [<remote command>...]
+#   where every `-o` key is on a short, fixed allowlist (ControlPath, ControlMaster, ControlPersist,
+#   ConnectTimeout, BatchMode, StrictHostKeyChecking — each with its own value check), no key repeats,
+#   and `-o ControlPath=none` is MANDATORY on every call. The first token immediately after the host
+#   must not itself look like a flag (ssh's own getopt restarts scanning right there, so an
+#   unconstrained token in that one position could still be read as ssh's OWN flag by the real
+#   binary); once a genuine non-flag word starts the remote command, nothing ssh ever re-parses
+#   again, so everything after that first word is free text for the remote shell, never scrutinised.
+#
+#   PARSE DOUBT MEANS REFUSE, always, with no attempt to locate or classify what caused it: any
+#   `(`/`)`/`{`/`}`/`|`/`||`/`&`/`|&`, a bare `scp`/`sftp` mention, a `rsync -e`/`--rsh`, `GIT_SSH*`,
+#   or `core.sshCommand` — wrapped, substituted (including a backtick span, which can never equal the
+#   literal word "ssh" once its backticks stay attached to the token), quoted, or not — never gets an
+#   allowed shape at all. This hook never parses a wrapper word, a reserved word, or a substitution;
+#   it only recognises the ONE exact shape above, and refuses everything else that TEXTUALLY MENTIONS
+#   the ssh family in a form this check can read as that mention (see the known-gaps list below for
+#   the forms it cannot). The hook never evaluates the command it checks — no subprocess, no `ssh -G`
+#   — the check is pure text, over the raw command string.
+#
+#   This is a DELIBERATE trade: a command that merely mentions the word "ssh" in an unrelated context
+#   (`echo "use ssh -M"`, `git log --grep ssh`, `env | grep ssh`) is now also refused, with no attempt
+#   to special-case it back to an allow. A false deny on an echo is acceptable; a bypass is not.
+#
+# THIS HOOK IS A BEST-EFFORT TRIPWIRE, NOT THE CONTROL. It is pure text matching with no subprocess
+# and no `ssh -G` evaluation, so it can only refuse a command whose ssh/scp/sftp/rsync mention is
+# spelled plainly enough to recognise — see the GAPS AS A CLASS below for what that leaves open. The
+# controls that hold regardless of what this hook catches are:
+#   (a) the CLIENT's own `ControlMaster no` (and `ControlPersist no`) in the owner-run tooling's
+#       config for presence-gated hosts — the owner's own decision, holding once applied to a host;
+#       OpenSSH gives a command line PRECEDENCE over `~/.ssh/config`, so this setting holds only where
+#       it has actually been applied, and only until a later command line overrides it there — this
+#       hook's own mandatory `-o ControlPath=none` is what closes that override FOR CALLS THIS HOOK
+#       ALLOWS THROUGH, never for a call this hook never sees evaluated (a plain `rsync`/`git`/an IaC
+#       playbook);
+#   (b) the PRESENCE GATE on the key itself — a touch an agent cannot forge, on every use, regardless
+#       of which of this hook's own gaps is open on a given host.
+# An operator may also set `sshd_config` `MaxSessions 1` (IaC, checked read-only with `sshd -T`), but
+# `MaxSessions` caps only CONCURRENT channels on one already-open connection — it closes the PARALLEL
+# ride, never the SEQUENTIAL one a `ControlPersist` duration can still carry to the next session,
+# touch-free. `ControlMaster`/`ControlPersist` are themselves CLIENT-only options — `sshd_config(5)`
+# defines neither keyword, so no server-side `Match` block can set them. sshd's own
+# `UnusedConnectionTimeout` is EXTRA defence on top of (a), against a client that ignores that config
+# — but it exists only on OpenSSH >= 9.2; on an older sshd the client setting in (a) is the only
+# control for the sequential case.
+#
+# GAPS AS A CLASS — a text-pattern hook cannot close an open set, which is why (a) and (b) above are
+# the control and this is a tripwire, not a gate with no bypass:
+#   - a command word assembled by shell quoting or escaping, so the literal word never appears in the
+#     raw text this hook scans (`s''sh`, `"ss"h`, `s\sh`, `ss[h]`, and the same for scp/sftp/rsync);
+#   - indirection through a variable, function, alias or `eval` (`x=s; ${x}sh ...`, a shell function
+#     or alias named to look innocuous, a string built and `eval`'d);
+#   - another tool that reaches the same host without the word "ssh" appearing at all: `scp`/`sftp`
+#     wrapped the same way, `rsync -e`/`--rsh` wrapped the same way, a `git` remote already configured
+#     with an ssh URL or `core.sshCommand`, an `ansible`/similar runner's own connection plugin.
+# None of these is evaluated, located, or classified by this hook; they simply never match its text
+# scan, the same as any other command this hook has no opinion on.
+#
+# Not closed by this, and not this gate's to close: `GIT_SSH=<wrapper>` (an external, unreadable
+# script); a Write/Edit to the user's own ssh config file (a human decision); scp/sftp/rsync -e/--rsh
+# of ANY shape (no allowlist shape is defined for them at all — every call needs a human); a bare
+# `git push`/`pull`/`fetch`/`clone` with no ssh override at all (resolving its real target needs the
+# repo's own remote configuration, which this gate does not read).
+SSH_FAMILY_HINT='(^|[^A-Za-z0-9_])(ssh|scp|sftp|rsync)([^A-Za-z0-9_]|$)|git_ssh|core\.sshcommand'
+if printf '%s' "$cmd" | tr '\n\r' '  ' | grep -qiE "$SSH_FAMILY_HINT"; then
+  if command -v python3 >/dev/null 2>&1; then
+    ssh_shape_reason=$(python3 - "$cmd" <<'PY'
+import re, shlex, sys
+
+cmd = sys.argv[1]
+
+# coa DIRECTION c201616 / cisa amendment c201620: a short, FIXED list of -o keys, each with its own
+# value check -- never "any key, any value" once it's merely spelled right. ControlPath=none is the
+# one MANDATORY override (ssh_config(5)'s own "sharing is off" state, independent of what ControlMaster
+# says); ControlMaster/ControlPersist may ALSO be set, but only to their own "off" value -- there is no
+# allowed spelling of "on" anywhere in this grammar at all.
+ALLOWED_SEP = ("&&", ";")
+DENY_SEP = ("||", "|", "&", "|&", "(", ")", "{", "}", "\n")
+MANDATORY_O = {"controlpath": "none"}
+
+
+def tokenize(text):
+    lex = shlex.shlex(text, posix=True, punctuation_chars="();<>|&\n")
+    lex.whitespace = " \t\r"
+    lex.whitespace_split = True
+    lex.commenters = ""  # a bare "#" is only a comment at the START of a word in a real shell
+    return list(lex)
+
+
+def mentions_gated_family(text):
+    """ssh/scp/sftp: always a mention, anywhere. rsync: only paired with its remote-shell flag
+    (-e/--rsh) -- a plain rsync call with neither uses its own daemon/local-copy path, never ssh, and
+    coa/cisa's ruling scopes the gate to rsync's remote-shell flag specifically, not the bare word."""
+    if re.search(r'(^|[^A-Za-z0-9_])(ssh|scp|sftp)([^A-Za-z0-9_]|$)', text, re.IGNORECASE):
+        return True
+    if re.search(r'git_ssh|core\.sshcommand', text, re.IGNORECASE):
+        return True
+    if re.search(r'(^|[^A-Za-z0-9_])rsync([^A-Za-z0-9_]|$)', text, re.IGNORECASE) and \
+       re.search(r'(^|[^A-Za-z0-9_])(-e|--rsh)([^A-Za-z0-9_=]|$)', text):
+        return True
+    return False
+
+
+def split_calls(toks):
+    """-> list of &&/;-separated segments, or None (parse doubt -> refuse) on ANY other separator or
+    grouping construct. A backtick substitution needs no dedicated check here: backticks sit outside
+    the tokenizer's own punctuation set, so a `` `ssh `` -style span stays attached to its token —
+    which can then never equal the literal word "ssh", nor a bare "-o", nor any of -o's own exact
+    VALUE spellings. The strict equality checks below already foreclose it structurally."""
+    segs, cur = [], []
+    for t in toks:
+        if t in ALLOWED_SEP:
+            segs.append(cur)
+            cur = []
+            continue
+        if t in DENY_SEP:
+            return None
+        cur.append(t)
+    segs.append(cur)
+    return segs
+
+
+def o_value_ok(key, val):
+    """key: a -o key, already lowercased. -> True iff key is on the short fixed allowlist AND val is
+    one of ITS OWN valid spellings. This is the single source of truth for both halves — a key this
+    function doesn't recognise at all falls through to the catch-all False below, so there is no
+    separate "key allowed" list to keep in sync with this one and silently drift from it."""
+    if key == "controlpath":
+        return val == "none"
+    if key in ("controlmaster", "controlpersist"):
+        return val in ("no", "false")
+    if key == "connecttimeout":
+        return val.isdigit()
+    if key == "batchmode":
+        return val in ("yes", "no")
+    if key == "stricthostkeychecking":
+        # cisa SEND-BACK c202111, item 3: her own c201620 example list was too loose here. "no" turns
+        # OFF host-key verification entirely, and "ask" is interactive (blocks a non-interactive call,
+        # or silently auto-answers under some callers) -- neither belongs on a SAFETY allowlist. Only
+        # the two values that keep verification on are allowed.
+        return val in ("yes", "accept-new")
+    return False
+
+
+def allowed_ssh_call(seg):
+    """seg: one &&/;-separated segment's tokens. -> True iff it is EXACTLY
+    `ssh [-o key=value]... <host> [<remote command>...]`, every -o key on the allowlist with its own
+    value in range, no key repeated, and ControlPath=none present. The segment's own FIRST token must
+    be the literal word "ssh" -- no wrapper, no absolute path, no VAR=value prefix, no basename
+    resolution of any kind: an earlier denylist design tried exactly that, and each round's "resolve
+    what it is" logic was itself the next round's bypass. This exact-match check has no slack once
+    the token IS the plain word "ssh" -- but mentions_gated_family() above decides whether this
+    function ever runs at all, and a disguised spelling of "ssh" itself (quoted, escaped, built by a
+    variable) never reaches here: see the hook header's known-gaps list for that class."""
+    if not seg or seg[0] != "ssh":
+        return False
+    i = 1
+    seen = {}
+    while i < len(seg):
+        tok = seg[i]
+        if tok != "-o":
+            break
+        if i + 1 >= len(seg) or "=" not in seg[i + 1]:
+            return False
+        k, v = seg[i + 1].split("=", 1)
+        k = k.strip().lower()
+        v = v.strip().lower()
+        if k in seen or not o_value_ok(k, v):
+            return False
+        seen[k] = v
+        i += 2
+    if i >= len(seg) or seg[i].startswith("-"):
+        return False  # no host at all, or a flag sitting where the host belongs
+    i += 1
+    # ssh itself restarts option parsing the INSTANT the host is consumed -- the
+    # first token past it must not look like a flag, or the real binary could still read it as ssh's
+    # OWN option (`host -M -S /x`), which this grammar defines no shape for. Once a genuine non-flag
+    # word starts the remote command, ssh never re-reads anything after it as an option again, so
+    # nothing past that first word is scrutinised: it is inert text for the remote shell alone.
+    if i < len(seg) and seg[i].startswith("-"):
+        return False
+    for key, want in MANDATORY_O.items():
+        if seen.get(key) != want:
+            return False
+    return True
+
+
+try:
+    cmd_toks = tokenize(cmd)
+except ValueError:
+    print("this shape needs a human -- the command could not be parsed to verify it is safe")
+    sys.exit(1)
+
+if not mentions_gated_family(cmd):
+    sys.exit(0)
+
+# cisa SEND-BACK c202111: the LOCAL shell expands backticks, $(...)/$VAR, {brace,expansion} and
+# *?[glob] BEFORE ssh (or this hook's own tokenizer) ever sees the result -- "the remote command after
+# the first word is inert" is true of ssh's OWN parsing, but not of the shell that builds the argv ssh
+# receives. `ssh -o ControlPath=none h "$(ssh -M ...)"` and `ssh -o ControlPath=none {h,-M,-S/tmp/x}
+# true` both passed this gate's own text-level checks while the shell handed ssh something this grammar
+# never saw at all. Scanned over the RAW command text, not per-token: a glob/variable/brace span can
+# sit inside what looks like a single argv word, and splitting first would miss exactly that. Simplest
+# correct rule, cisa's own choice: refuse on any of these characters ANYWHERE in an ssh-family command,
+# never tested for being "really" an expansion (e.g. inside single quotes) -- a false deny here is
+# acceptable, a bypass is not.
+if any(c in cmd for c in "`${}*?[]"):
+    print("this shape needs a human")
+    sys.exit(1)
+
+segs = split_calls(cmd_toks)
+if segs is None:
+    print("this shape needs a human")
+    sys.exit(1)
+
+for seg in segs:
+    if not seg:
+        continue
+    if not allowed_ssh_call(seg):
+        print("this shape needs a human")
+        sys.exit(1)
+
+sys.exit(0)
+PY
+)
+    if [[ $? -ne 0 ]]; then
+      deny ssh-shape-not-allowed "this command mentions ssh/scp/sftp/rsync's remote-shell flag/GIT_SSH*/core.sshCommand ($ssh_shape_reason), and this gate allows only ssh [-o ControlPath=none] [-o <allowed opt>]... <host> [<remote command>] -- every other shape needs a human to run it. sshd MaxSessions 1 caps CONCURRENT sessions only, not a later reused one -- the control that closes reuse is the client's own ControlMaster no in owner-run tooling, holding once applied; sshd's UnusedConnectionTimeout adds EXTRA defence on top, but only where the target runs OpenSSH >= 9.2 -- on an older sshd the client setting is the only control."
+    fi
+  else
+    # Without python3 there is no way to parse the command to confirm it matches the one allowed
+    # shape at all -- and this gate never evaluates what it checks, so there is no weaker fallback
+    # check to fall back to. Every command mentioning the ssh family is refused outright rather than
+    # allowed unverified: the same "every doubt keeps the block" direction this file takes everywhere.
+    deny ssh-shape-unverifiable "this safety gate cannot verify this command matches the one allowed ssh shape without python3; refusing rather than allowing it unchecked. Install python3, or run the command yourself."
+  fi
+fi
+
 # Block destructive filesystem operations
 if echo "$cmd" | grep -qE '^\s*rm\s+-rf\s+(/|~|\$HOME|\.\.)'; then
   deny rm-rf-root "Destructive rm -rf targeting root, home, or parent directory. Requires manual execution."

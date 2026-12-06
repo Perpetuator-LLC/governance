@@ -509,6 +509,129 @@ process ride for free.
   ended (`… revoke -self` closing every runbook that opens one) narrows the exposure window these
   gaps leave; it does not replace the floor above.
 
+## An agent never turns ON SSH connection multiplexing for a presence-gated key
+
+**When a key asks a person to be present on each use — a hardware or secure-enclave key that needs a
+touch — an agent never opens, keeps open, or reuses an SSH connection master for it.** While a master
+socket stays up, every process running as that user reaches the host over the already-authenticated
+connection, with no new presence check: one touch then authorizes every later command that rides the
+same master, including a second push, or a command from a different agent session on the same
+account. **Multiplexing turns a presence gate into a time window.**
+
+**THE FLOOR HOOK IS A BEST-EFFORT TRIPWIRE, NOT THE CONTROL.** It is pure text matching — no
+subprocess, no `ssh -G` evaluation — so it can only refuse a command whose ssh/scp/sftp/rsync mention
+is spelled plainly enough to recognise (see *Scope* below for the class of spelling it cannot). The
+controls that hold regardless of what the hook catches are:
+- **the client's own `ControlMaster no` (and `ControlPersist no`)** in the owner-run tooling's config
+  for presence-gated hosts — the owner's own decision, holding once applied to a host. OpenSSH gives
+  command-line options **precedence** over `~/.ssh/config`, so this setting holds only where it has
+  actually been applied, and only until a later command line overrides it there; the hook's own
+  mandatory `-o ControlPath=none` is what closes that override for calls the hook allows through —
+  never for a call the hook never evaluates at all (a plain `rsync`/`git`/an IaC playbook);
+- **the presence gate on the key itself** — a touch an agent cannot forge, on every use, regardless of
+  which of the hook's own gaps is open on a given host.
+
+An operator may also set `sshd_config` `MaxSessions 1` (IaC, checked read-only with `sshd -T`), but
+`MaxSessions` caps only **concurrent** channels on one connection — it closes the *parallel* ride (a
+second session riding an already-open master alongside the first), never a *sequential* one. A master
+a `ControlPersist` duration keeps alive after its first session ends can still carry the **next**
+session, touch-free, for any process running as that user, entirely outside the hook's view (a plain
+`rsync`/`git`/an IaC playbook, none of which the hook sees). Closing the sequential ride is the
+client's own `ControlMaster no` above — never an agent's command line, which the hook already
+restricts to `ControlPath=none` and nothing else.
+
+sshd's own **`UnusedConnectionTimeout`** adds **EXTRA** defence on top of the client setting, against a
+client that ignores that config — closing a connection with no open channels, in a `Match` block for
+those same hosts, regardless of what the client ever asks for — but it exists only on **OpenSSH ≥
+9.2**; on an older sshd the client setting is the **only** control for the sequential case.
+
+**`ControlMaster`/`ControlPersist` are CLIENT-only options** — `sshd_config(5)` defines neither
+keyword, so no server-side `Match` block can set them. Per-use presence on the key itself still
+matters regardless of which of these gaps is open on a given host. Everything below this line is the
+tripwire's own shape, not a second control: it narrows the exposure window and catches the ordinary
+case at the client, but it is not, and is not claimed to be, the thing that makes a reused master
+harmless.
+
+**The floor hook is an ALLOWLIST that fails closed, not a denylist (coa DIRECTION c201616 / cisa's
+confirming ruling c201620).** Three denylist rounds each closed the forms the last verdict named and
+the next gate found more — bundled short flags, an absolute path, a subshell, a leading `VAR=value`, a
+wrapper word, `$(...)`/backtick substitutions, reserved words (`if`/`then`/`for`/`do`/`!`), `rsync
+-e`/`--rsh`, a flag character ssh's own getopt would still accept. Shell grammar is open-ended; a hook
+that parses for *bad* ssh invocations will always miss one, and an over-broad rule that is obeyed is
+worse than none — it reads as a control. So the hook now recognises exactly **one** allowed shape and
+refuses everything else that so much as mentions the ssh family, with no attempt to locate or classify
+what caused the refusal:
+
+> Anything the command mentions — a bare `ssh`/`scp`/`sftp` word anywhere, `rsync` combined with its
+> remote-shell flag (`-e`/`--rsh`), `GIT_SSH*`, or `core.sshCommand` — is **refused** unless the WHOLE
+> command is a plain `&&`/`;`-joined sequence of calls each exactly shaped
+> `ssh [-o key=value]... <host> [<remote command>]`, where every `-o` key is on a short, fixed
+> allowlist (`ControlPath`, `ControlMaster`, `ControlPersist`, `ConnectTimeout`, `BatchMode`,
+> `StrictHostKeyChecking` — each with its own value check, never "any key, any value"), no key
+> repeats, and **`-o ControlPath=none` is mandatory on every call.**
+
+ssh itself restarts option parsing **immediately after the host** (its own getopt re-entry): the first
+token past the host must not itself look like a flag, or the real binary could still read it as ssh's
+own option (`host -M -S /x`) — this grammar defines no allowed shape for that at all. Once a genuine
+non-flag word starts the remote command, ssh never re-reads anything after it as an option again, so
+everything from that word on is free text for the remote shell, never scrutinised.
+
+**Parse doubt means refuse, by construction, once the hook recognises a command as ssh-family at
+all:** a wrapper word (`sudo`, `env`, `nohup`, `timeout`, …), an absolute or relative path, a subshell,
+a leading `VAR=value`, a reserved word, a `$(...)`/backtick substitution, a `bash -c`/`sh -c` string,
+any separator other than a plain `&&`/`;` (a pipe, `||`, `&`, a subshell), scp/sftp/`rsync -e`/`--rsh`
+of **any** shape at all, or `GIT_SSH*`/`core.sshCommand` of any shape — none of these ever gets an
+allowed shape, because the hook does not try to parse them, locate ssh through them, or classify what
+they are. It only recognises the one exact grammar above. The hook never evaluates the command it
+checks — no subprocess, no `ssh -G` — the check is pure text.
+
+**The LOCAL shell expands an allowed-looking shape before this gate (or ssh) ever sees the result**
+(cisa SEND-BACK c202111): a backtick or `$(...)` substitution, `{brace,expansion}`, a `*?[glob]`, and
+a bare or quoted `$VARIABLE` reference are all resolved by the shell that builds the argv ssh receives
+— `ssh -o ControlPath=none h "$(ssh -M …)"` and `ssh -o ControlPath=none {h,-M,-S/tmp/x} true` both
+passed the text checks above while the shell hands ssh something this grammar never saw at all. Any
+of `` ` $ { } * ? [ ] `` appearing ANYWHERE in a command this gate recognises as ssh-family is refused
+on sight, before any further parsing — never tested for being "really" an expansion (inside a single
+quote, say): a false deny here is acceptable, a bypass is not.
+
+**A deliberate trade, not a defect:** a command that merely mentions the word "ssh" with no actual
+invocation (`echo "use ssh -M"`, `git log --grep ssh`, `env | grep ssh`) is now also refused, with no
+exception carved out for an innocuous mention: *a false deny on an echo is acceptable, a bypass is
+not.*
+
+**Gaps as a class — why this is a tripwire, not a gate with no bypass.** A text-pattern hook cannot
+close an open set:
+- a command word assembled by shell quoting or escaping, so the literal word never appears in the raw
+  text the hook scans (`s''sh`, `"ss"h`, `s\sh`, `ss[h]`, and the same for scp/sftp/rsync);
+- indirection through a variable, function, alias or `eval` (`x=s; ${x}sh …`, a shell function or
+  alias named to look innocuous, a string built and `eval`'d);
+- another tool that reaches the same host without the word "ssh" appearing at all: `scp`/`sftp`
+  wrapped the same way, `rsync -e`/`--rsh` wrapped the same way, a `git` remote already configured
+  with an ssh URL or `core.sshCommand`, an `ansible`/similar runner's own connection plugin.
+
+None of these is evaluated, located, or classified by the hook; they simply never match its text
+scan, the same as any other command the hook has no opinion on. This is why the client's own
+`ControlMaster no` and the presence gate — not this hook — are the control.
+
+**Scope — the neighbouring cases, so the rule is not applied past where it holds:**
+- **Turning multiplexing OFF and closing a master are still the safe direction** — `-o
+  ControlMaster=no`/`false`, `-o ControlPersist=no`/`false`, and `-o ControlPath=none` (mandatory
+  on every allowed call) are exactly what the grammar permits; there is no allowed spelling of "on"
+  anywhere in it.
+- **scp/sftp/`rsync -e`/`--rsh` have no allowed shape at all**, even an otherwise-safe one — every
+  such call needs a human, under this ruling, until a grammar is defined for them too.
+- **`GIT_SSH=<wrapper>`** (an external, unreadable script) and a **Write/Edit to the user's own ssh
+  config file** are not closed by this, and not this gate's to close — changing that file is the
+  human's decision, not an agent floor's.
+- **A bare `git push`/`pull`/`fetch`/`clone` with no ssh override at all is not evaluated**: resolving
+  its real target needs the repo's own remote configuration, which this check does not read.
+- **A `core.sshCommand` already committed to the repo's config** is not re-evaluated by a later bare
+  `git push`: the write that set it is a separate command, evaluated on its own terms when it ran.
+
+**Enforced by the floor, not prose:** `hooks/bash-safety-gate.sh` refuses the command before it runs,
+on the input channel the harness actually uses, with the refusal reaching the model; the one allowed
+shape is proven allowed and every shape above is proven refused, each backed by a mutant.
+
 ## Found a hardcoded secret — rotation order matters
 
 1. Verify it's **live** (dead = no rotation). 2. Find every runtime consumer. 3. **Mint the
