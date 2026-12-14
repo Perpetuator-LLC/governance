@@ -55,6 +55,7 @@ ID SHAPES extracted from the OUTGOING body (never from the transcript — the tr
 searched, not parsed for ids):
   - a forge comment anchor:  #issuecomment-<digits>
   - a short comment form:    c<digits>        (a house convention: "c76292")
+  - a worded comment form:   comment <digits> (4+ digits, any case: "comment 76292")
   - a state-card anchor:     #i=<token>       (a uuid, or a bare placeholder)
   - a commit sha:            a bare 7-40 hex-digit run, word-bounded
 
@@ -89,6 +90,7 @@ FENCE_RX = re.compile(r"```.*?```", re.DOTALL)
 ID_PATTERNS = [
     ("issuecomment", re.compile(r"#issuecomment-(\d+)")),
     ("short-comment", re.compile(r"(?<![A-Za-z0-9_])c(\d{3,7})(?![A-Za-z0-9_])")),
+    ("worded-comment", re.compile(r"(?i)(?<![A-Za-z0-9_])comment\s+(\d{4,9})(?![A-Za-z0-9_])")),
     ("card-anchor", re.compile(r"#i=([0-9a-fA-F-]{8,36})")),
     ("commit-sha", re.compile(r"(?<![A-Za-z0-9_])([0-9a-f]{7,40})(?![A-Za-z0-9_])")),
 ]
@@ -196,7 +198,7 @@ def id_variants(kind, raw_id):
     line start), which is never alphanumeric."""
     digits = re.search(r"\d+", raw_id)
     digits = digits.group(0) if digits else ""
-    if kind in ("short-comment", "issuecomment"):
+    if kind in ("short-comment", "issuecomment", "worded-comment"):
         return {f"c{digits}", f"issuecomment-{digits}"}
     if kind == "card-anchor":
         m = re.search(r"#i=(.+)", raw_id)
@@ -208,7 +210,7 @@ def bare_digits(kind, raw_id):
     """The digit string to look up in `id_context`, or None when this kind never accepts a bare
     number (a commit-sha's "digits" would be its own hex run with no letters removed, which already
     matches far too broadly on its own; a card-anchor's token is not numeric)."""
-    if kind not in ("short-comment", "issuecomment"):
+    if kind not in ("short-comment", "issuecomment", "worded-comment"):
         return None
     m = re.search(r"\d+", raw_id)
     return m.group(0) if m else None

@@ -142,6 +142,26 @@ out=$(run_gate mcp__perpetuator__gitea_comment_on_issue comment "see 0bf5a69 for
 [[ $rc -eq 2 ]] && pass "a 7-hex string found only MID-WORD inside a longer SHA (not at its start) is refused" \
   || fail "a mid-word hex substring was wrongly allowed as a SHA prefix (rc=$rc): $out"
 
+# --- 1w. a WORDED comment id ("comment 210033"): allowed when a forge tool result returned that
+#     number, refused when it is a neighbouring guess (2026-12-02: a DM sent in the same batch
+#     as the post cited "comment 210036"; the post returned 210033, and no pattern saw the worded form) ---
+T1w="$TMP/t1w.jsonl"
+mktranscript "$T1w" '{"type":"tool_result","content":"{\"success\": true, \"comment_id\": 210033, \"issue_number\": 1183}"}'
+out=$(run_gate SendMessage message "the verdict is comment 210033 on the ticket" "$T1w"); rc=$?
+[[ $rc -eq 0 ]] && pass "worded comment id returned by an earlier tool result: allowed" \
+  || fail "worded comment id that WAS returned earlier got refused: $out"
+out=$(run_gate SendMessage message "the verdict is Comment 210036 on the ticket" "$T1w"); rc=$?
+[[ $rc -eq 2 ]] && pass "worded comment id never returned (a guessed neighbour): refused" \
+  || fail "a guessed worded comment id was allowed (rc=$rc): $out"
+T1w2="$TMP/t1w2.jsonl"
+mktranscript "$T1w2" '{"type":"tool_result","content":"{\"html_url\": \"https://forge/x/issues/9#issuecomment-210033\"}"}'
+out=$(run_gate SendMessage message "the verdict is comment 210033 on the ticket" "$T1w2"); rc=$?
+[[ $rc -eq 0 ]] && pass "worded comment id returned only as an #issuecomment- anchor: allowed" \
+  || fail "worded comment id returned as an anchor got refused: $out"
+out=$(run_gate SendMessage message "see comment 12 above" "$T1w"); rc=$?
+[[ $rc -eq 0 ]] && pass "a short number after 'comment' (under 4 digits) is not an id: allowed" \
+  || fail "a 2-digit 'comment 12' was treated as an id (rc=$rc): $out"
+
 # --- 1f. a forge comment URL anchor a tool just returned now matches itself. The
 #     issue number always sits right before the "#" (".../issues/787#issuecomment-165925"), so a
 #     bound tested on "#" always sees a digit there and never matches; bounded on "issuecomment-"
@@ -692,6 +712,15 @@ mktranscript "$TR8i" "$(real_tool_result_line "BLOCKED: cites \"x\" then commit 
 out=$(run_gate SendMessage message "tip $SHA_D" "$TR8i"); rc=$?
 [[ $rc -eq 0 ]] && pass "a later real SHA is not swallowed by a non-matching double-quote or backslash-quote lookalike" \
   || fail "a real SHA was swallowed by an over-matching strip (rc=$rc): $out"
+
+# --- R8w. a WORDED id in the refusal echo: the strip token stops at whitespace, so in
+#     BLOCKED: cites 'comment 987654' the bare number survives. It must still not be provenance:
+#     the worded kind matches only c<N>/issuecomment-<N> in text and the bare number only in id_context. ---
+REFUSAL_W="PreToolUse:SendMessage hook error: [command hook 1]: BLOCKED: cites 'comment 987654' (worded-comment), which no earlier tool result or user message contains."
+TR8w="$TMP/r8w.jsonl"
+mktranscript "$TR8w" "$(real_refusal_line "$REFUSAL_W" "Error: $REFUSAL_W")"
+out=$(run_gate SendMessage message "see comment 987654 for context" "$TR8w"); rc=$?
+[[ $rc -eq 2 ]] && pass "R8w: a worded id's own two-copy refusal echo is not provenance for the retry"   || fail "R8w: a worded-id refusal laundered its own number (rc=$rc): $out"
 
 # --- R9. regression KATs: three real shapes the older hook refused ---
 SHA40="0123456789abcdef0123456789abcdef01234567"
