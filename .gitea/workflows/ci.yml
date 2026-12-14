@@ -76,6 +76,17 @@ jobs:
             *) exit 1 ;;
           esac
 
+      # REDIRECT-THEN-CAT GATE: a script never reads the file it redirects into (governance#276 —
+      # a backgrounded leg fed its own scratch file and grew to 399 GB before every read of it
+      # started hanging instead of erroring). Scoped to bin/ and hooks/, the scripts this repo
+      # ships and runs; core/packs/templates hold prose and example fences, not executed code.
+      - name: Redirect-then-cat self-feed gate
+        run: |
+          set -uo pipefail
+          rc=0; python3 bin/redirect-read-check bin hooks || rc=$?
+          echo "redirect-read-check exit $rc (0 clean · 1 findings · 2 nothing scanned)"
+          [ "$rc" = 0 ]
+
       # ATTRIBUTION GATE (pull requests). Agents commit under the human's git identity, so the
       # trailers are the only record of which harness and model wrote a change and who asked for it.
       # A commit with ANY agent signal must carry all three; one with none is listed as unattributed
