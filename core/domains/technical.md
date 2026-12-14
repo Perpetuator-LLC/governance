@@ -676,6 +676,25 @@ Three things make the fix stick:
   `finally` does not run on SIGKILL. A mutation tool that never edits the tree in place needs none
   of this.
 
+  **A mutant run that ends in a timeout, a panic or a crash is not a kill; it is the end of the
+  run.** Where tests share one process (most test runners, per package or per file), the crash
+  stops every test queued after it, and a gate that counts the failures logged before the crash
+  reports "the suite caught the mutant" when most of the suite never saw it. Report each test as
+  KILLED, SURVIVED or NOT RUN; every test the crash prevented is NOT RUN, and a gate with any NOT
+  RUN fails rather than passes. NOT RUN means stopped by the crash, not a platform skip or an
+  expected-failure mark, which read the same on the unmutated run. A hang counts as a kill only for
+  the one test whose own assertion bounds the time, and only when the unmutated code passes that
+  test inside the same bound; the rest of the suite must still run against the mutant. The usual
+  fix is a bounded client or deadline in the test harness, so an unanswered call fails one test
+  instead of hanging the run, plus a gate that fails by name on a panic or timeout the UNMUTATED
+  run does not also produce. A test that expects one (a death test, an expected-panic test, a
+  slow-client test that asserts a timeout) is scored by its own assertion, never by the gate: a
+  blanket "any panic fails" makes that gate impossible to pass, and the cheapest way out is to
+  delete the security test.
+  **Where it is wrong:** a runner that gives each test its own process, where the crash is raised
+  by the mutated code inside that test. There the crash is a real difference in behaviour for that
+  one test, and no other test was stopped by it.
+
 ⚠️ **A user reporting "I can do X" is usually reporting an AFFORDANCE, not a capability.** They saw
 the control; they may never have watched the request fail. Establish which before filing it as a
 hole in the server — the remedies are unrelated, and the wrong one sends people to audit a
