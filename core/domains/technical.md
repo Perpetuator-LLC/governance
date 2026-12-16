@@ -3770,7 +3770,13 @@ survive sleep or a roaming network. So a remote run expected to exceed about ten
 - **takes a resume argument,** so a run that dies is restarted from its first unrecorded unit, per
   the rule above;
 - **is collected by a separate, idempotent step** that copies results back only once the run's end
-  marker exists. Run early, it reports progress and copies nothing.
+  marker exists. Run early, it reports progress and copies nothing. After a successful collect it
+  retires the copied script and the run's output files from the host, under the organisation's
+  normal deletion policy, so finished runs don't pile up there;
+- **gets credentials scoped and timed to the run, never to the session.** A detached run outlives
+  the session that started it, so a credential it inherits does too. Hand it the narrowest
+  credential the run needs, with an expiry near the run's expected end, and never the starting
+  session's own login.
 
 **Where it is wrong:** a run that needs a live prompt mid-way (a presence-gated credential)
 front-loads the prompt or splits off the gated step as a short foreground one, rather than leaving a
