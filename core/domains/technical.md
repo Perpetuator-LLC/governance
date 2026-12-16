@@ -3758,6 +3758,29 @@ with a clean abort, never a checkpoint. A short run (seconds) with expensive per
 also an exception: the test is the ratio between the checkpoint's cost and the re-run it would save,
 not the ambition of the run.
 
+**A long run on a REMOTE host is owned by that host, not by the session that started it.** A
+foreground remote-shell pipe (`ssh host cmd | tee file`) ties the run to every link between client
+and host: the client staying awake, the network path, the terminal. Any one of them failing kills
+the run, and over hours one of them will. Keep-alives stop only an *idle* timeout; they do not
+survive sleep or a roaming network. So a remote run expected to exceed about ten minutes:
+
+- **is copied to the host and started detached** (`nohup … > out 2> log < /dev/null &`, a terminal
+  multiplexer, or a transient service unit), with results and progress written to files *on the
+  host*. The start returns within seconds and reports the process id;
+- **takes a resume argument,** so a run that dies is restarted from its first unrecorded unit, per
+  the rule above;
+- **is collected by a separate, idempotent step** that copies results back only once the run's end
+  marker exists. Run early, it reports progress and copies nothing.
+
+**Where it is wrong:** a run that needs a live prompt mid-way (a presence-gated credential)
+front-loads the prompt or splits off the gated step as a short foreground one, rather than leaving a
+detached job waiting on an answer nobody sees. A run that *recurs* belongs to a scheduler unit with
+its own logs, not to a hand-started detached process. **The mirror:** a detached run has no
+terminal to fail into, so its failure is silent unless the collect step checks the end marker. A
+missing marker after the expected time is a failure to report, never "still running" by default.
+Measured: a foreground remote inventory lost its connection after 17.6 h. Its finished units
+survived only because it printed one record per unit as it went.
+
 ## Reading a file at a ref must not WRITE the working tree
 
 **To read content at a ref, use `git show <ref>:<path>` or `git cat-file`. Never
