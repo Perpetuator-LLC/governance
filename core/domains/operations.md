@@ -773,6 +773,8 @@ exists.
   the writer because the two objects are related, so either link feels like the right one. Test
   each step of a hand-off: *can the reader do exactly this step with one click from this line?*
   Put the link in the step's own text, not only in a list of links elsewhere on the hand-off.
+  When the step needs both objects (the change to act on and the card that tracks it), link both:
+  the rule forbids the neighbour INSTEAD of the artifact, never beside it.
 - **A ref is a LINK — a forge URL — never bare.** A branch or tag written as plain text renders as
   a dead file path; issues, PRs and commits are the same. The reader cannot click an identifier,
   and cannot tell a live object from one that was never created.
