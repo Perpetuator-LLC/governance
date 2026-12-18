@@ -488,6 +488,30 @@ process ride for free.
   or the resolved token through the CLI has no comparable case for an agent, piped or not — a value
   piped straight into another tool's stdin still rides the live session, even though the value never
   enters the agent's own context.
+- **The floor refuses the WRITE too: it is the read rule's mirror, and the one a read-only floor
+  never sees.** A write through the operator's session changes the store with no presence check, and
+  no value ever enters the agent's context, so nothing that watches for exposure fires. That covers
+  put, patch, rollback, delete, destroy, undelete, metadata delete, a raw write, token create or
+  revoke, and policy, mount or auth changes, whether made through the CLI or as an HTTP write to the
+  store's API. Refuse it on every agent shell tool, **the agent's own sandboxed shell included**: the
+  case that teaches this rule is an agent's own shell, not a human's terminal. A seat whose own
+  machine identity must write runs that write in a reviewed service or as a human step, never as an
+  agent tool call.
+- **A script that writes to the store is a write verb with a name, and its argument parser is not a
+  control.** A mint, provision, rotate or seed script run "just to see its usage" writes if it does
+  not parse that argument. So:
+  - every such script defaults to a **dry run**, writes only with an explicit `--apply`, and exits
+    on any unknown argument (`--help` included) **before** its first store call;
+  - a lint keeps the list of writers complete and proves each one makes zero writes with no
+    arguments, with `--help` and with a bogus flag, and exactly one write with `--apply` (the
+    positive control);
+  - the floor refuses an agent RUNNING such a script, while reading it and running its test stay
+    allowed. A refusal keyed on the script's name is a tripwire, because a writer can be named
+    anything. The dry-run default is the boundary.
+- **An inherited token is checkable after all, by presence.** A hook runs with the agent's own
+  environment, so it can test whether `BAO_TOKEN`/`VAULT_TOKEN` (or equivalents) is set, without
+  ever reading the value. When one is, every store call from that session runs as the operator, reads
+  and listings included, and the floor refuses them all until the agent is relaunched without it.
 - **A token-helper's own token file (`~/.vault-token` and equivalents) holds the live token in one
   line**, so the floor refuses the common ways to read or copy it (a reader or filter verb, a copy,
   an input redirect). That list is best effort: a reader it does not name is not seen. Listing the
@@ -501,9 +525,9 @@ process ride for free.
   installation that needs one scopes it to a single sub-command, in its own adapter.
 - **Not closed by a floor gate, and said so rather than assumed:** running the operator's
   specifically-configured helper SCRIPT (its path is host-specific, so a shared rule cannot name it —
-  an organisation's own adapter gates its own path); and a token the agent's process merely
-  *inherits* as an already-exported environment variable from its parent shell, which carries no
-  command text for a gate to read at all. The same holds for a `write` to a path that hands back
+  an organisation's own adapter gates its own path); a token the agent's process inherits in its
+  environment is refused only for store calls the gate can recognise (above); and a program the
+  agent launches that writes from inside itself carries no command text to read. The same holds for a `write` to a path that hands back
   secret material (a decrypt, a fresh secret-id, a token-create endpoint): a write is not a read by
   shape, and the paths are an installation's own. An operator session that is short-lived and explicitly
   ended (`… revoke -self` closing every runbook that opens one) narrows the exposure window these
