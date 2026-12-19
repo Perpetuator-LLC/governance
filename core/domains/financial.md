@@ -7,7 +7,8 @@ discipline always applies (`core/AGENTS.md` → *Precedence of guidance*).
 
 ## Invoicing
 
-- **One append-only invoice doc per engagement**, newest period at top — never a folder of per-week
+- **One append-only invoice doc per engagement** (the narrative; the record is the ledger, see
+  *An invoice is born in the ledger*), newest period at top — never a folder of per-week
   files, never split across files.
 - Each period: a **paste-ready ≤500-char summary** (the verbatim line item) + a Work-Performed
   breakdown by category with hour estimates + decisions captured + key deliverables + closing total.
@@ -30,8 +31,9 @@ reference and still post the invoice in your ledger.
   word processor) is the work narrative and quotes the ledger's number. It is never the record of the
   amount owed. Unpaid invoices are read from the ledger's receivables aging, never from a hand-kept
   list, mail folders or bank exports.
-- **One numbering series per issuing entity, assigned by the ledger.** The number never encodes the
-  customer, project or job: those are fields. Per-customer prefixes drift in shape, collide, and hide
+- **The ledger assigns every number, from as few series as the law allows: one per issuing entity
+  unless a tax rule requires more** (credit notes, establishments, a yearly restart). Each series is
+  gapless and ledger-assigned. The number never encodes the customer, project or job: those are fields. Per-customer prefixes drift in shape, collide, and hide
   gaps. A number is never typed by hand, never reused, and never renumbered once a customer has seen
   it. A cancelled invoice keeps its number and is marked cancelled.
 - **Mirror case: history that predates the rule.** Already-issued invoices keep the number the
