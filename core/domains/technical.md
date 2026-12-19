@@ -4158,3 +4158,22 @@ wrong:** an action that is only correct on a deliberate exit. "Commit the pendin
 not fire on a crash or a timeout, because the user never confirmed it; binding it to the explicit
 action is the point, and widening it destroys data. Sort each end-of-session action first: *clear*
 (every ending) or *commit* (deliberate endings only).
+
+## Leap-frog releases: build release N+1 locally while another stream ships release N
+
+**Rule.** When release N's tail is serial and gated (one stage, a walk, a signer change, a human merge), do not let a second stream wait for it. The second stream is another machine, account or seat. It builds **N+1** in one local integration branch:
+1. Each feeder is gated on its own exact head, as usual. Fold it into the local N+1 branch as soon as it passes.
+2. Run the full suite on that branch after each batch of folds. Conflicts between feeders show up now, not at the cut.
+3. **Hold the N+1 branch back:** no push to the shared fold ref, no PR, no merge and no deploy until N has shipped. Feeders may still push and be gated.
+4. When N lands, rebuild N+1 onto the new main: fold the main merge first, then the feeders. Re-run the suite, then open **one** PR.
+
+**Why.** N's tail is latency, not work. A stream that waits for it is idle capacity. N+1 work ready the day N ships cuts the release interval to about the length of the walk.
+
+**Scope: where it does not apply.**
+- **N needs it.** A fix that N needs goes to N's owner, never into N+1. Holding a blocker for N in N+1 delays both.
+- **Crossing a release.** N+1 never stacks on N's unreleased fold; it is rebuilt onto main after N lands. Stacking across a release ships N's changes under N+1's walk.
+- **One owner per release.** The N+1 stream never merges, tags or deploys while N is open. Two writers on the release path is the failure this rule must not create.
+- **Drift.** The longer N stalls, the further main and N+1 drift apart. Each N patch that lands moves main: refresh N+1 onto it then, not only at the end.
+- **Gate staleness.** A feeder's PASS is on its exact head. Rebuilding changes the fold, not the feeder heads, so the gates still hold. If a feeder has to be re-cut to resolve a conflict, its gates are re-asked.
+
+**System property it depends on.** Feeders are gated individually, and the release gate (fold CI, the stage walk) runs once per fold. Where every change must pass the release gate alone, there is nothing to pre-build, and this rule does not apply.
