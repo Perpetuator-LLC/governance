@@ -68,11 +68,11 @@ HOST_LINE = re.compile(r"►\s*\S+@\S+")
 # R6 only: a line that opens with a short symbol prefix (any arrow or emoji, with or without the U+FE0F
 # variation selector) and then `user@host` restates the header. `*` and backtick are excluded so bold or
 # code text is not read as a prefix. R1 still accepts only ►, so such a line never stands in for the
-# header on its own (governance#457).
+# header on its own.
 DUP_HOST_LINE = re.compile(r"^\s*[^\w\s|*`]{1,4}\s*\S+@\S+")
 # R2: a 🔑 cell names no prompt when, normalized (lower case, every non-alphanumeric run one space),
 # nothing is left or its FIRST WORD is a negation. Whole words, so an owner named "nora" still passes;
-# "n/a", "N / A" and "(n/a)" all normalize to "n a" (governance#457).
+# "n/a", "N / A" and "(n/a)" all normalize to "n a".
 NEGATION_WORDS = {"no", "none", "nope", "nothing", "not", "nil", "null", "na"}
 
 
