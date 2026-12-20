@@ -767,6 +767,14 @@ exists.
 - **The same test covers every identifier the reader acts on, not only git refs:** a dashboard card,
   a CI run, a ticket, a document. A bare short id costs the reader a search for each mention, so it
   carries its full link.
+- **The link points at the artifact the line asks about, not at a neighbour of it.** A step that
+  says "check that change X is merged" and links only the tracking card FOR X looks linked and
+  passes every check above, yet the reader still has to hunt for X. The failure is invisible to
+  the writer because the two objects are related, so either link feels like the right one. Test
+  each step of a hand-off: *can the reader do exactly this step with one click from this line?*
+  Put the link in the step's own text, not only in a list of links elsewhere on the hand-off.
+  When the step needs both objects (the change to act on and the card that tracks it), link both:
+  the rule forbids the neighbour INSTEAD of the artifact, never beside it.
 - **A ref is a LINK — a forge URL — never bare.** A branch or tag written as plain text renders as
   a dead file path; issues, PRs and commits are the same. The reader cannot click an identifier,
   and cannot tell a live object from one that was never created.

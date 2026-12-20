@@ -76,7 +76,7 @@ jobs:
             *) exit 1 ;;
           esac
 
-      # REDIRECT-THEN-CAT GATE: a script never reads the file it redirects into (governance#276 —
+      # REDIRECT-THEN-CAT GATE: a script never reads the file it redirects into (a past incident:
       # a backgrounded leg fed its own scratch file and grew to 399 GB before every read of it
       # started hanging instead of erroring). Scoped to bin/ and hooks/, the scripts this repo
       # ships and runs; core/packs/templates hold prose and example fences, not executed code.
