@@ -138,6 +138,17 @@ keyed = {
     "idiom-node-alone": (ALLOW, f"node -e 'console.log({P}.FOO)'"),
     "idiom-ENV": (ALLOW, "grep -rn \"ENV['FOO']\" config/"), "idiom-environ": (ALLOW, "grep -rn os.environ src/"),
     "idiom-no-dot": (ALLOW, "cat processenv.txt"),
+    # the quoted WORDS of a search may name a secret file, when plain files are what it searches
+    "words-title": (FP, f"grep -n -A4 'Write app{E}' site.yml"), "words-dq": (FP, f'rg -n "Write app{E}" roles/a.yml site.yml | head -3'),
+    # ... and the same name stays refused as the file being read, or when the search might read it
+    "words-file": (BLOCK, f"grep -n KEY app{E}"), "words-file-after": (BLOCK, f"grep -n 'KEY' app{E}"),
+    "words-and-file": (BLOCK, f"grep -n 'Write app{E}' site.yml app{E}"), "words-then-read": (BLOCK, f"grep -n 'app{E}' site.yml; cat app{E}"),
+    "words-late-flag": (BLOCK, f"grep -n 'app{E}' -e KEY"), "words-late-flag-2": (BLOCK, f"grep -n 'app{E}' site.yml -\"e\" KEY"),
+    "words-patterns-file": (BLOCK, f"grep -f 'app{E}' site.yml"), "words-variable": (BLOCK, f"grep -n 'app{E}' site.yml $MORE"),
+    "words-names-list": (BLOCK, f"ls | grep 'app{E}'"), "words-other-reader": (BLOCK, f"head -n 4 'app{E}' site.yml"),
+    "words-xargs": (BLOCK, f"grep -h 'app{E}' list | xargs cat"), "words-xargs-path": (BLOCK, f"grep -h 'app{E}' list | /usr/bin/xargs cat"),
+    "words-loop": (BLOCK, f"grep -h 'app{E}' list | while read -r f; do cat \"$f\"; done"),
+    "words-subst": (BLOCK, f"cat $(true; grep -h 'app{E}' list; true)"),
     # ... a real secret file whose name has a letter before the dot
     "stem-prod": (BLOCK, f"cat prod{E}"), "stem-app": (BLOCK, f"head app{E}"), "stem-stage": (BLOCK, f"tail stage{E}"),
     "stem-path": (BLOCK, f"cat config/production{E}"), "stem-local": (BLOCK, f"cat x{E}.local"),
@@ -260,6 +271,12 @@ mutant "an idiom is let through wherever it stands" 'return m.group() if READER.
 mutant "a separator inside a substitution ends the outer command" 'whole = not masked or re.search(r"[`()]", masked)' 'whole = not masked' file-in-subst
 mutant "an escaped separator ends a command" '"\\", ";", "&", "|", "\n"):' '"\\"):' file-continued file-escaped-semi
 mutant "the first operand is the pattern whatever follows" 'if OTHER_PATTERN.search(' 'if False and OTHER_PATTERN.search(' file-e-after
+mutant "the words of a search count as a file again" 'if not HANDS_ON.search(masked):' 'if False:' words-title words-dq
+mutant "the files of a search are taken out with its words" 'in range(*m.span("words")):' 'in range(m.start(), len(text)):' words-and-file words-then-read
+mutant "any word of a search counts, quoted or not" 'for m in WORDS_SEARCH.finditer(masked):' 'for m in re.finditer(r"grep(?P<words>.*)", masked):' \
+  words-file words-file-after words-patterns-file words-names-list
+mutant "anything may follow the words" '(?:[ \t]+[\w./][\w./-]*)+[ \t]*(?=[;&|\n]|$)")' '")' words-late-flag words-late-flag-2 words-variable
+mutant "what the search prints may be opened" 'if not HANDS_ON.search(masked):' 'if True:' words-xargs words-xargs-path words-loop words-subst
 
 echo
 echo "  $pass passed, $fail failed"

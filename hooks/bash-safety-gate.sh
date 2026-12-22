@@ -472,6 +472,13 @@ PY
 #     pattern instead and makes that operand a FILE, so then it does not count;
 #   - anywhere else it needs an upper-case NAME, and no reader verb or `<` before it in its own command.
 # Only the token goes. A real secret-file name elsewhere on the line is still there to match.
+#
+# The words a search looks for are not a file either, whatever they name: searching a playbook for a task
+# title that ends in `app.env` opens the playbook. That is taken out in ONE shape, spelled out in full by
+# WORDS_SEARCH: grep or rg, short flags it knows, the words in quotes, then only plain file names up to the
+# end of the command. The file names stay. Anything else there (another flag, a quote, a variable, a
+# redirect) leaves the words in, and so does a line holding something that could open what the search
+# prints (HANDS_ON): xargs, a shell, `read`, a substitution.
 drop_env_idioms() {  # <cmd> -> <cmd> without those tokens; unchanged on any doubt
   if ! command -v python3 >/dev/null 2>&1; then printf '%s' "$1"; return 0; fi
   python3 - "$1" "$(mask_quotes "$1")" <<'PY' 2>/dev/null || printf '%s' "$1"
@@ -488,6 +495,10 @@ SEARCH = re.compile(
     r"[ \t]+('[^']*'|\"[^\"`$\\]*\"|[^\s'\"`$();&|<>-][^\s'\"`$();&|<>]*)(?=[\s;&|)]|$)")
 OTHER_PATTERN = re.compile(r"[\s'\"\\](?:-\w*[ef]|--[rf])")
 READER = re.compile(r"(?:cat|grep|rg|head|tail|less|more)\s|<")
+WORDS_SEARCH = re.compile(
+    r"(?:^|(?<!\\)[;&|\n])[ \t]*(?:[ef]?grep|rg)(?:[ \t]+-(?:[nirRlchHowvqsEFP]+|[ABCm] ?\d+))*[ \t]+"
+    r"(?P<words>'[^']*'|\"[^\"$`\\]*\")(?:[ \t]+[\w./][\w./-]*)+[ \t]*(?=[;&|\n]|$)")
+HANDS_ON = re.compile(r"(?<![\w./-])(?:/[\w./-]*/)?(?:xargs|parallel|read|eval|source|(?:ba|z|da|k)?sh)(?![\w-])|[`(]")
 if len(masked) != len(cmd):
     masked = ""
 # Quoting in doubt, or real nesting: a separator may belong to an inner command, so the whole text
@@ -500,6 +511,10 @@ for m in SEARCH.finditer(masked):
     if OTHER_PATTERN.search(re.split(r"[;&|\n]", masked[b:])[0]):
         continue
     text[a:b] = IN_PATTERN.sub(gone, cmd[a:b])
+if not HANDS_ON.search(masked):
+    for m in WORDS_SEARCH.finditer(masked):
+        for at in range(*m.span("words")):
+            text[at] = "_" if text[at] == "." else text[at]
 text = "".join(text)
 def code(m):
     start = 0 if whole else max(masked.rfind(c, 0, m.start()) for c in ";&|\n") + 1
