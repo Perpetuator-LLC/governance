@@ -96,9 +96,72 @@ cases = [
     # controls
     (ALLOW, "ls -la"), (ALLOW, "git status"),
 ]
+# Rows the mutants at the end of this file name by key, so a mutant and its row cannot drift apart.
+P, M = "process" + E, "import.meta" + E
+keyed = {
+    # #349 A: a parenthesis or backtick inside SINGLE quotes is text, not nesting
+    "sq-paren": (FP, "python3 view.py a.jsonl '(^|x)|grep -r '\npython3 view.py b.jsonl '\\" + E + "|environment'"),
+    "sq-paren-id": (FP, "python3 -I view.py x-a66c1/y-ae7.jsonl 24 '(^|x)|grep -r ' 40\npython3 view.py b.jsonl '\\" + E + "'"),
+    "sq-paren-and": (FP, f"grep -E '(a|b)' f.txt && ls -la {E}.example"),
+    "sq-backtick": (FP, f"grep '`x`' notes.md; test -f {E}"),
+    "sq-midword": (FP, f"grep --include='(a;b)' x f.txt; test -f {E}"),
+    "sq-stripped-heredoc": (FP, "cat > v.py <<'EOF'\nprint(1)\nEOF\npython3 v.py '(x)|grep -r '\npython3 v.py '" + E + "'"),
+    # ... and what must stay refused
+    "sub-paren": (BLOCK, f"(cat {E})"), "sub-process": (BLOCK, f"cat <(cat {E})"),
+    "dq-subst": (BLOCK, f'head "$(echo x; echo {E})"'), "dq-backtick": (BLOCK, f'head "`echo x; echo {E}`"'),
+    "dq-later-name": (BLOCK, f'head "$(cat fifo)" & echo {E} > fifo'),   # the name arrives from a later command
+    "sh-c": (BLOCK, f"bash -c '(cat {E})'"),
+    "sq-same-command": (BLOCK, f"grep -E '(KEY|TOKEN)' {E}"),
+    "sq-midword-read": (BLOCK, f"grep --exclude='(a)x;b' KEY {E}"),
+    "dq-midword-read": (BLOCK, f"""grep --exclude="a;b" '(KEY)' {E}"""),
+    "built-eval": (BLOCK, f"X='head $(echo'; Y=' {E})'; eval \"$X$Y\""),
+    "built-bash": (BLOCK, f"X='head $(echo'; Y=' {E})'; bash -c \"$X$Y\""),
+    "built-bash-split": (BLOCK, f"X='head $(echo'; Y=' {E})'; b'a's\"h\" -c \"$X$Y\""),
+    "built-zsh": (BLOCK, f"X='head $(echo'; Y=' {E})'; /bin/zsh -lc \"$X$Y\""),
+    "built-ssh": (BLOCK, f"X='head $(echo'; Y=' {E})'; ssh h \"$X$Y\""),
+    "built-xargs": (BLOCK, f"X='head $(echo '; xargs $X <<< '{E})'"),
+    "built-python": (BLOCK, f"X='head $(echo'; Y=' {E})'; python3 -W ignore -c \"$Z\" \"$X$Y\""),
+    "loop-redirect": (BLOCK, f"while read -r l; do echo \"$l\" | grep -E '(KEY|TOK)'; done < {E}"),
+    "quote-in-dq": (BLOCK, f"""echo "it's"; head $(echo x; echo {E}); echo "it's" """),
+    "quote-escaped": (BLOCK, f"echo \\'; head $(echo x; echo {E}); echo \\'"),
+    "quote-dollar": (BLOCK, f"echo $'a\\''; head $(echo x; echo {E}); echo ' '"),
+    "quote-comment": (BLOCK, f"echo a # don't\nhead $(echo x; echo {E}) # don't"),
+    "quote-heredoc": (BLOCK, f"python3 - <<'EOF'\nit's\nEOF\nhead $(echo x; echo {E})\necho ' '"),
+    "quote-open": (BLOCK, f"grep '(a' f; head '(x {E}"),
+    # #349 B: the language idioms, as whole tokens. The bare-word forms are a search PATTERN only.
+    "idiom-rg": (FP, f"rg {P} src/"), "idiom-grep-r": (FP, f"grep -r {P} ."),
+    "idiom-grep-quoted": (FP, f"grep -rnE 'process\\{E}|import\\.meta\\{E}' src"),
+    "idiom-grep-name": (FP, f"grep -rn '{P}.FOO' src"),
+    "idiom-node": (FP, f"head -5 a.md && node -e 'console.log({P}.FOO)'"),
+    "idiom-only": (FP, f"grep -q x a.js && echo 'base: {P}.CHROME_BIN,' > k.js"),
+    "idiom-meta": (FP, f"head -3 a.ts; node -e 'f({M}.BASE_URL)'"),
+    "idiom-node-alone": (ALLOW, f"node -e 'console.log({P}.FOO)'"),
+    "idiom-ENV": (ALLOW, "grep -rn \"ENV['FOO']\" config/"), "idiom-environ": (ALLOW, "grep -rn os.environ src/"),
+    "idiom-no-dot": (ALLOW, "cat processenv.txt"),
+    # ... a real secret file whose name has a letter before the dot
+    "stem-prod": (BLOCK, f"cat prod{E}"), "stem-app": (BLOCK, f"head app{E}"), "stem-stage": (BLOCK, f"tail stage{E}"),
+    "stem-path": (BLOCK, f"cat config/production{E}"), "stem-local": (BLOCK, f"cat x{E}.local"),
+    "stem-like": (BLOCK, f"cat myprocess{E}"), "stem-dash": (BLOCK, f"rg KEY my-{P}.FOO"),
+    "stem-upper": (BLOCK, f"cat prod{E}.LOCAL"), "stem-pattern": (BLOCK, f"rg prod{E} src/"), "rc": (BLOCK, f"rg x {E}rc"),
+    # ... the same words used as a FILE name
+    "file-cat": (BLOCK, f"cat {P}"), "file-cat-local": (BLOCK, f"cat {P}.local"), "file-cat-upper": (BLOCK, f"cat {P}.LOCAL"),
+    "file-path": (BLOCK, f"cat app/{P}"), "file-operand": (BLOCK, f"rg KEY {P}"), "file-twice": (BLOCK, f"rg {P} {P}"),
+    "file-e": (BLOCK, f"grep -e KEY {P}"), "file-e-glued": (BLOCK, f"grep -eKEY {P}"), "file-e-after": (BLOCK, f"grep {P} -e KEY"),
+    "file-f": (BLOCK, f"grep -f {P} src"), "file-regexp": (BLOCK, f"grep --regexp=KEY {P}"),
+    "file-argument": (BLOCK, f"cat rg {P}"), "file-escaped-sep": (BLOCK, f"cat \\; rg {P}"),
+    "file-quoted-sep": (BLOCK, f"cat 'a;b' {P}.LOCAL"), "file-continued": (BLOCK, f"cat \\\n {P}.LOCAL"),
+    "file-in-subst": (BLOCK, f"head $(echo x; echo {P}.LOCAL)"),
+    "file-escaped-semi": (BLOCK, f"cat \\; {P}.LOCAL"), "file-redirect": (BLOCK, f"grep KEY < {P}.LOCAL"),
+    # ... and an idiom on the line does not cover a real read beside it
+    "both-rg": (BLOCK, f"rg {P} src/ {E}"), "both-cat": (BLOCK, f"rg {P} src/ && cat {E}"),
+    "both-node": (BLOCK, f"node -e 'console.log({P}.FOO)'; head -3 {E}"),
+    "both-suffix": (BLOCK, f"cat {P}.FOO{E}"),
+}
+cases += keyed.values()
 with open(sys.argv[1], "w") as fh:
     for expect, cmd in cases:
-        fh.write(json.dumps({"expect": expect, "cmd": cmd,
+        key = next((k for k, v in keyed.items() if v[1] == cmd), "")
+        fh.write(json.dumps({"expect": expect, "cmd": cmd, "key": key,
                              "payload": {"session_id": "s", "transcript_path": "t", "cwd": "/tmp",
                                          "hook_event_name": "PreToolUse", "tool_name": "Bash",
                                          "tool_input": {"command": cmd, "description": "d"}}}) + "\n")
@@ -150,6 +213,53 @@ if PATH="$NOPY" command -v jq >/dev/null 2>&1; then
 else
   echo " ── parser: jq only — SKIPPED, this host has no jq (the leg is not checked, not passed)"
 fi
+
+# Each mutant breaks one part of the check in a COPY of the gate. Every row it names was right above, and
+# must now be wrong. A mutant whose text is gone from the gate fails loudly: re-aim it, never drop it.
+mutant() {  # mutant <label> <old> <new> <row key>...
+  local out verdict msg
+  out="$(python3 - "$GATE" "$TMP/mutant-gate.sh" "$TMP/cases.jsonl" "$@" <<'PY'
+import json, os, subprocess, sys
+gate, copy, cases, label, old, new, *keys = sys.argv[1:]
+src = open(gate).read()
+if src.count(old) != 1:
+    print(f"BAD\tmutant not built: {label} (its text is in the gate {src.count(old)} times)"); sys.exit()
+open(copy, "w").write(src.replace(old, new))
+rows = {c["key"]: c for c in map(json.loads, open(cases)) if c["key"]}
+env = {k: v for k, v in os.environ.items() if k != "CLAUDE_TOOL_INPUT"}
+still = []
+for k in keys:
+    want = 2 if rows[k]["expect"] == "BLOCK" else 0
+    r = subprocess.run(["bash", copy], input=json.dumps(rows[k]["payload"]), env=env, capture_output=True, text=True, timeout=30)
+    if r.returncode != 2 - want:                          # the OPPOSITE verdict, not a crash
+        still.append(f"{k}(rc={r.returncode})")
+print(f"BAD\tmutant survived: {label}: {' '.join(still)}" if still else f"OK\tmutant killed: {label} (red: {' '.join(keys)})")
+PY
+)"
+  while IFS=$'\t' read -r verdict msg; do
+    if [ "$verdict" = OK ]; then ok "$msg"; else bad "$msg"; fi
+  done <<<"$out"
+}
+echo " ── mutants"
+mutant "the quoted-parenthesis exception is removed" '    if not masked or NEST.search(masked)' '    if True or NEST.search(masked)' \
+  sq-paren sq-paren-id sq-paren-and sq-backtick sq-midword sq-stripped-heredoc
+mutant "double quotes hide nesting like single quotes" "(SINGLE if quote == \"'\" else DOUBLE)" 'SINGLE' dq-later-name
+mutant "a command that runs its text is not looked for" ' or RUNS_TEXT.search(re.sub(r"[\"'"'"'\\]", "", masked))' '' \
+  built-eval built-bash built-bash-split built-zsh built-ssh built-python
+mutant "the split does not see quotes inside a word" '    cmd = masked
+' '' sq-midword-read dq-midword-read
+mutant "a redirect into a loop is not looked for" 'if nested and any(s and' 'if False and any(s and' loop-redirect
+mutant "a comment is read as quoted text" 'if c == "#" or (c == "$"' 'if (c == "$"' quote-comment
+mutant "the idioms are not taken out" 'env_scan=$(drop_env_idioms "$scan")' 'env_scan=$scan' \
+  idiom-rg idiom-grep-r idiom-grep-quoted idiom-grep-name idiom-node idiom-meta
+mutant "any word before the dot counts as the idiom" '(?:process|import\\?\.meta)\\?\.env"' '\w+\\?\.env"' stem-pattern
+mutant "a left boundary on the name instead of the idioms" "SECRET_NAME='\\.env" "SECRET_NAME='(^|[^A-Za-z])\\.env" \
+  stem-prod stem-app stem-stage stem-path stem-local file-cat
+mutant "an idiom is let through wherever it stands" 'return m.group() if READER.search(cmd[start:m.start()]) else gone(m)' 'return gone(m)' \
+  file-cat-upper file-quoted-sep file-redirect
+mutant "a separator inside a substitution ends the outer command" 'whole = not masked or re.search(r"[`()]", masked)' 'whole = not masked' file-in-subst
+mutant "an escaped separator ends a command" '"\\", ";", "&", "|", "\n"):' '"\\"):' file-continued file-escaped-semi
+mutant "the first operand is the pattern whatever follows" 'if OTHER_PATTERN.search(' 'if False and OTHER_PATTERN.search(' file-e-after
 
 echo
 echo "  $pass passed, $fail failed"
