@@ -205,6 +205,8 @@ cases = [
     (ALLOW, "echo $GIT_TERMINAL_PROMPT " + "é" * 99900, 3), (ALLOW, "echo " + "$GIT_TERMINAL_PROMPT " * 20 + "é" * 99500, 3),
     (BLOCK, "echo " + "$GIT_TERMINAL_PROMPT " * 21 + "é" * 99500, 3),
     (BLOCK, "echo $GIT_TERMINAL_PROMPT " + "é" * 99900 + "; GIT_TERMINAL_PROMPT=1 ls", 3),
+    #   ... and a real use that stands before a read is still seen
+    (BLOCK, "GIT_CONFIG_COUNT=0 git fetch origin; echo $GIT_TERMINAL_PROMPT"),
     # a space outside ASCII counts as a space, in the locale the hook was started with
     (BLOCK, f"cat\u2003{E}"),
     (ALLOW, "x='a b'; echo " + "$x " * 30000),
