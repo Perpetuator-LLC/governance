@@ -425,101 +425,72 @@ except Exception:
 PY
 }
 
-# mask_quotes: the command at the SAME length, with every character that means something to a shell
-# neutralised inside quotes, so a reader that knows no quoting splits it where the shell does. A
-# parenthesis or backtick is neutralised inside SINGLE quotes only. It answers nothing (exit 1) on any
-# doubt about the quoting: a backslash before a quote or a separator, `$'...'` and `$"..."`, a quote
-# inside `${...}`, a comment (`# don't`), a quote that never closes, or a heredoc that still has a body.
-mask_quotes() {  # <cmd> -> <cmd> with quoted separators neutralised; nothing, and exit 1, on any doubt
-  python3 - "$1" <<'PY' 2>/dev/null
+# The PATTERN of a search is not a file: `grep -rn 'process\.env' src` opens `src`. It is left out of the
+# match in ONE case: the WHOLE command is a single plain `grep` or `rg` call that the reader below
+# understands to the last character. Anything else (a separator, a redirect, an expansion, a word before
+# `grep`, a flag not listed) prints nothing, and the caller then judges the command as it stands.
+#   - The pattern is the first operand. No listed flag supplies a pattern or runs a program.
+#   - It must be one quoted string, or the bare word `process.env`, with or without an upper-case .NAME.
+#   - The files and flag values stay, unquoted and in lower case, and are judged like any other read.
+#   - `-C` takes its number attached only: a grep where that number is optional would read `-C 4 'x'` as
+#     pattern `4`, file `x`.
+search_without_pattern() {  # <cmd> -> the search with its pattern replaced by `x`; nothing on any doubt
+  python3 -I - "$1" <<'PY' 2>/dev/null
 import re, sys
 cmd = sys.argv[1]
-SINGLE = "`();&|#\"\n"
-DOUBLE = ";&|#'\n"
-EMPTY_HEREDOC = r"(?<!<)<<-?[ \t]*(['\"]?)([A-Za-z_]\w*)\1[^\n'\"]*\n\t*\2(?=\n|$)"
-if re.search(r"\$\{[^}]*['\"]", cmd) or cmd.count("<<") != len(re.findall(EMPTY_HEREDOC, cmd)):
-    sys.exit(1)
-out, quote = [], None
-for i, c in enumerate(cmd):
-    after = cmd[i + 1:i + 2]
-    if c == "\\" and quote != "'" and after in ("", "'", '"', "\\", ";", "&", "|", "\n"):
-        sys.exit(1)
-    if quote is None:
-        if c == "#" or (c == "$" and after in ("'", '"')):
-            sys.exit(1)
-        if c in "'\"":
-            quote = c
-        out.append(c)
-    elif c == quote:
-        quote = None
-        out.append(c)
-    elif c in (SINGLE if quote == "'" else DOUBLE):
-        out.append(" " if c == "\n" else "\x01")
-    else:
-        out.append(c)
-if quote:
-    sys.exit(1)
-sys.stdout.write("".join(out))
-PY
+PLAIN = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./,:@+=-"
+CODE = "(?:js|jsx|ts|tsx|mjs|cjs|py|go|rs|rust|java|rb|ruby|md|vue|svelte|html|css)"
+LONG = "line-number|ignore-case|count|word-regexp|fixed-strings|files-with-matches|only-matching|with-filename|no-filename"
+SHORT = {"grep": "[nilwcovxsqHFPErRLh]", "rg": "[nilwcovxsqHFPSN]"}
+FLAGS = {
+    "grep": r"--(?:%s|recursive|extended-regexp|include=\*\.%s|exclude(?:-dir)?=[\w.*-]+)" % (LONG, CODE),
+    "rg": r"--(?:%s|no-heading)" % LONG,
 }
-
-# `process.env.NAME` and `import.meta.env.NAME` are how JavaScript reads a variable, not file names. They
-# are taken out before matching, as whole tokens and nothing wider: the name itself gets no left boundary,
-# because `prod.env` and `app.env` are real secret files. `ENV[...]` and `os.environ` never matched.
-# A file CAN be called `process.env` or `process.env.local`, so where the token stands decides:
-#   - in the PATTERN of a grep or rg (its first operand, after flags that take no value) it is searched
-#     for, not opened: every form counts, `process.env` alone included. A later `-e` or `-f` supplies the
-#     pattern instead and makes that operand a FILE, so then it does not count;
-#   - anywhere else it needs an upper-case NAME, and no reader verb or `<` before it in its own command.
-# Only the token goes. A real secret-file name elsewhere on the line is still there to match.
-#
-# The words a search looks for are not a file either, whatever they name: searching a playbook for a task
-# title that ends in `app.env` opens the playbook. That is taken out in ONE shape, spelled out in full by
-# WORDS_SEARCH: grep or rg, short flags it knows, the words in quotes, then only plain file names up to the
-# end of the command. The file names stay. Anything else there (another flag, a quote, a variable, a
-# redirect) leaves the words in, and so does a line holding something that could open what the search
-# prints (HANDS_ON): xargs, a shell, `read`, a substitution.
-drop_env_idioms() {  # <cmd> -> <cmd> without those tokens; unchanged on any doubt
-  if ! command -v python3 >/dev/null 2>&1; then printf '%s' "$1"; return 0; fi
-  python3 - "$1" "$(mask_quotes "$1")" <<'PY' 2>/dev/null || printf '%s' "$1"
-import re, sys
-cmd, masked = sys.argv[1:3]
-LEFT = r"(?<![\w./~\\$*?\]-])"
-OBJ = LEFT + r"(?:process|import\\?\.meta)\\?\.env"
-IN_PATTERN = re.compile(OBJ + r"(?![\w/-])(?:\\?\.[A-Za-z_]\w*)?(?![\w/-])")
-IN_CODE = re.compile(OBJ + r"\.[A-Z_][A-Z0-9_]*(?![\w/-])")
-SEARCH = re.compile(
-    r"(?:^|(?<!\\)[;&|\n])[ \t]*(?:grep|egrep|fgrep|rg)"
-    r"(?:[ \t]+(?:-[rRnilLwcHhosvqSEFPIzau]+|--(?:line-number|recursive|ignore-case|word-regexp|count|hidden"
-    r"|fixed-strings|extended-regexp|only-matching|no-heading|no-ignore|with-filename)))*"
-    r"[ \t]+('[^']*'|\"[^\"`$\\]*\"|[^\s'\"`$();&|<>-][^\s'\"`$();&|<>]*)(?=[\s;&|)]|$)")
-OTHER_PATTERN = re.compile(r"[\s'\"\\](?:-\w*[ef]|--[rf])")
-READER = re.compile(r"(?:cat|grep|rg|head|tail|less|more)\s|<")
-WORDS_SEARCH = re.compile(
-    r"(?:^|(?<!\\)[;&|\n])[ \t]*(?:[ef]?grep|rg)(?:[ \t]+-(?:[nirRlchHowvqsEFP]+|[ABCm] ?\d+))*[ \t]+"
-    r"(?P<words>'[^']*'|\"[^\"$`\\]*\")(?:[ \t]+[\w./][\w./-]*)+[ \t]*(?=[;&|\n]|$)")
-HANDS_ON = re.compile(r"(?<![\w./-])(?:/[\w./-]*/)?(?:xargs|parallel|read|eval|source|(?:ba|z|da|k)?sh)(?![\w-])|[`(]")
-if len(masked) != len(cmd):
-    masked = ""
-# Quoting in doubt, or real nesting: a separator may belong to an inner command, so the whole text
-# before a token counts as its command.
-whole = not masked or re.search(r"[`()]", masked)
-gone = lambda m: "x" * len(m.group())
-text = list(cmd)
-for m in SEARCH.finditer(masked):
-    a, b = m.span(1)
-    if OTHER_PATTERN.search(re.split(r"[;&|\n]", masked[b:])[0]):
-        continue
-    text[a:b] = IN_PATTERN.sub(gone, cmd[a:b])
-if not HANDS_ON.search(masked):
-    for m in WORDS_SEARCH.finditer(masked):
-        for at in range(*m.span("words")):
-            text[at] = "_" if text[at] == "." else text[at]
-text = "".join(text)
-def code(m):
-    start = 0 if whole else max(masked.rfind(c, 0, m.start()) for c in ";&|\n") + 1
-    return m.group() if READER.search(cmd[start:m.start()]) else gone(m)
-sys.stdout.write(IN_CODE.sub(code, text))
+VALUES = {"grep": {}, "rg": {"-g": r"\*\.%s|![\w.*-]+" % CODE, "-t": CODE}}   # flag -> its next word
+PROCESS_ENV = r"process\.env(?:\.[A-Z_][A-Z0-9_]*)?"
+words, text, raw, quote = [], "", "", ""      # a word is (what the program receives, what was typed)
+for at, c in enumerate(cmd + " "):
+    if not c.isprintable():
+        sys.exit(1)
+    if quote and c != quote:
+        # In double quotes these expand, and a backslash before one of them is not text.
+        if quote == '"' and (c in "$`!" or c == "\\" and cmd[at + 1:at + 2] in '$`!"\\'):
+            sys.exit(1)
+        text, raw = text + c, raw + c
+    elif c in "'\"":
+        quote, raw = "" if quote else c, raw + c
+    elif c == " ":
+        words += [(text, raw)] if raw else []
+        text = raw = ""
+    elif c in PLAIN and (raw or c != "="):   # zsh expands a word that starts with `=`
+        text, raw = text + c, raw + c
+    else:
+        sys.exit(1)
+if quote or not words or words[0][1] not in FLAGS:
+    sys.exit(1)
+name = words[0][1]
+judged, seen, value = [name], False, ""
+for text, raw in words[1:]:
+    if value:
+        if not re.fullmatch(value, text):
+            sys.exit(1)
+        value = ""
+    elif text in VALUES[name]:
+        value = VALUES[name][text]
+    elif re.fullmatch("-%s*[ABm]" % SHORT[name], text):
+        value = r"\d+"
+    elif text.startswith("-"):
+        if not re.fullmatch(r"-%s+|-%s*[ABCm]\d+|%s" % (SHORT[name], SHORT[name], FLAGS[name]), text):
+            sys.exit(1)
+    elif not seen:
+        one_string = raw[0] in "'\"" and raw[-1] == raw[0] and len(raw) == len(text) + 2
+        if not one_string and not re.fullmatch(PROCESS_ENV, raw):
+            sys.exit(1)
+        text, seen = "x", True
+    judged.append(text)
+if value or not seen:
+    sys.exit(1)
+sys.stdout.write(" ".join(judged).lower())
 PY
 }
 
@@ -536,35 +507,13 @@ PY
 #     groups (a redirect after the group feeds every command in it), and an ESCAPED separator such as
 #     `find … -exec head {} \;`, which the tokeniser returns as a bare `;`.
 # Quote-aware: `grep "a && b" .env` is ONE sub-command. A naive split on `&&` would allow it.
-#
-# A parenthesis or backtick inside SINGLE quotes is text, not nesting, so a search pattern such as
-# `'(^|x)'` does not keep the block by itself. Double quotes still run `$(...)` and backticks, so they
-# hide nothing here. The exception is taken only on the text mask_quotes returns, and not at all when:
-#   - mask_quotes had a doubt about where a quote opens or closes;
-#   - the command names anything that runs its text as a command (RUNS_TEXT): then a quoted string may
-#     itself be the nested command (`bash -c '(...)'`, a string built up for `eval`);
-#   - a compound command is fed by a redirect (`while ...; done < file`): the redirect belongs to every
-#     command inside it, which the split cannot see.
 only_across_subcommands() {  # <cmd> <regex> -> 0 iff it tokenises cleanly and NO sub-command matches
   command -v python3 >/dev/null 2>&1 || return 1
-  python3 - "$1" "$2" "$(mask_quotes "$1")" <<'PY' 2>/dev/null
+  python3 - "$1" "$2" <<'PY' 2>/dev/null
 import re, shlex, sys
-cmd, pat, masked = sys.argv[1:4]
-NEST = re.compile(r"[`()]")
-RUNS_TEXT = re.compile(
-    r"(?<![\w.-])(?:(?:ba|z|da|k|mk|c|tc|fi)?sh[\d.]*|busybox|shell|eval|source|exec|ssh|mosh|xargs|parallel"
-    r"|su|sudo|doas|trap|watch|script|alias|tmux|screen|osascript|[gmn]?awk|expect)(?![\w-])"
-    r"|(?:^|[\s;&|])\.\s"
-    r"|(?<![\w.-])env\s(?:[^;&|]*\s)?-\w*S"
-    r"|(?<![\w-])(?:python|pypy)[\d.]*\s(?:[^;&|]*\s)?-\w*c"
-    r"|(?<![\w-])(?:perl|ruby|node|nodejs|deno|bun|php|lua)[\d.]*\s(?:[^;&|]*\s)?-(?:\w*[eEpr]|-eval|-print)", re.I)
-if re.search(r"\\[;&|\n]", cmd):   # an escaped separator; a backslash-continued line
+cmd, pat = sys.argv[1], sys.argv[2]
+if re.search(r"[`()]|\\[;&|\n]", cmd):   # nesting; an escaped separator; a backslash-continued line
     sys.exit(1)
-nested = bool(NEST.search(cmd))
-if nested:
-    if not masked or NEST.search(masked) or RUNS_TEXT.search(re.sub(r"[\"'\\]", "", masked)):
-        sys.exit(1)
-    cmd = masked
 try:
     # posix=False KEEPS the quotes on a token. In posix mode a quoted `";"` or a quoted newline comes
     # back as the bare `;` / newline — indistinguishable from a real separator — so `grep ";" .env`
@@ -588,8 +537,6 @@ for t in toks:
     else:
         cur.append(t)
 segs.append(cur)
-if nested and any(s and s[0] in ("done", "fi", "esac", "end") and any("<" in t for t in s) for s in segs):
-    sys.exit(1)
 rx = re.compile(pat, re.DOTALL)
 sys.exit(1 if any(rx.search(" ".join(s)) for s in segs) else 0)
 PY
@@ -601,9 +548,13 @@ PY
 # splits on UNQUOTED newlines, so an ordinary multi-line command keeps today's line-wise behaviour.
 scan=$(strip_data_heredocs "$cmd")
 names_secret_read() { printf '%s' "$1" | tr '\n\r' '  ' | grep -qE "$SECRET_READ"; }
-if names_secret_read "$scan" && env_scan=$(drop_env_idioms "$scan") && names_secret_read "$env_scan" \
-   && ! only_across_subcommands "$env_scan" "$SECRET_READ"; then
-  deny secret-file-read "Reading .env files would expose secrets to the AI context. Use Secure Handoff: write a script with read -rs prompts for the user to run."
+if names_secret_read "$scan"; then
+  # A long command, a failure or an empty answer leaves the text as it stands.
+  searched=""
+  if (( ${#cmd} <= 4096 )); then searched=$(search_without_pattern "$cmd") || searched=""; fi
+  if names_secret_read "${searched:-$scan}" && ! only_across_subcommands "$scan" "$SECRET_READ"; then
+    deny secret-file-read "Reading .env files would expose secrets to the AI context. Use Secure Handoff: write a script with read -rs prompts for the user to run."
+  fi
 fi
 
 # Block READING THE OPERATOR'S LIVE SECRET SESSION from an agent process. A measured incident: a

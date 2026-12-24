@@ -18,8 +18,8 @@
 # ⚠️ And it closes a hole the OLD gate had: `grep -E` matched line by line, so a newline between the
 # reader and the file name — `cat "<newline>" .env`, or a backslash-continued line — hid the read.
 #
-# Run under three PATHs: the host's, one without jq (python3 parser), one without python3 (jq only).
-# Without python3 the per-sub-command check cannot run, so the gate must FAIL CLOSED: the false
+# Run under four PATHs: the host's, one without jq (python3 parser), one without python3 (jq only), and
+# one whose python3 always fails. Without a working python3 the per-sub-command check cannot run, so the gate must FAIL CLOSED: the false
 # positives stay blocked there, and that is asserted, not assumed.
 
 set -uo pipefail
@@ -99,14 +99,59 @@ cases = [
 # Rows the mutants at the end of this file name by key, so a mutant and its row cannot drift apart.
 P, M = "process" + E, "import.meta" + E
 keyed = {
-    # #349 A: a parenthesis or backtick inside SINGLE quotes is text, not nesting
-    "sq-paren": (FP, "python3 view.py a.jsonl '(^|x)|grep -r '\npython3 view.py b.jsonl '\\" + E + "|environment'"),
-    "sq-paren-id": (FP, "python3 -I view.py x-a66c1/y-ae7.jsonl 24 '(^|x)|grep -r ' 40\npython3 view.py b.jsonl '\\" + E + "'"),
-    "sq-paren-and": (FP, f"grep -E '(a|b)' f.txt && ls -la {E}.example"),
-    "sq-backtick": (FP, f"grep '`x`' notes.md; test -f {E}"),
-    "sq-midword": (FP, f"grep --include='(a;b)' x f.txt; test -f {E}"),
-    "sq-stripped-heredoc": (FP, "cat > v.py <<'EOF'\nprint(1)\nEOF\npython3 v.py '(x)|grep -r '\npython3 v.py '" + E + "'"),
-    # ... and what must stay refused
+    # The pattern of ONE plain grep or rg call is not a file, whatever it names.
+    "one-title": (FP, f"grep -n -A4 'Write app{E}' site.yml"), "one-dq": (FP, f'rg -n "Write app{E}" roles/a.yml site.yml'),
+    "one-r": (FP, f"grep -r '{E}' src"), "one-n": (FP, f"grep -n '{E}' a.md"), "one-i": (FP, f"grep -i '{E}' a.md"),
+    "one-l": (FP, f"grep -l '{E}' a.md b.md"), "one-E": (FP, f"grep -E '\\{E}$' a.md"), "one-F": (FP, f"grep -F '{E}' a.md"),
+    "one-w": (FP, f"grep -w '{E}' a.md"), "one-c": (FP, f"grep -c '{E}' a.md"), "one-late-n": (FP, f"grep '{E}' a.md -n"),
+    "one-include": (FP, f"grep -rn --include='*.ts' '{E}' src"), "one-exclude": (FP, f"grep -rn --exclude-dir=node_modules '{E}' src"),
+    "one-context": (FP, f"grep -n -A 4 -B2 '{E}' a.md"), "one-long": (FP, f"grep --recursive --line-number '{E}' src"),
+    "one-rg-t": (FP, f"rg -n -t ts '{E}' src"), "one-rg-g": (FP, f"rg -g '*.ts' -g '!dist' '{E}' src"),
+    "one-paren": (FP, f"grep -nE '(^|/){E}(rc)?$' a.md"), "one-paren-dq": (FP, f'grep -nE "(a|b)\\{E}" a.md'),
+    "one-separators": (FP, f"grep -n 'a; b & c < d > e `f` $(g) {E}' a.md"),
+    # ... the files it searches, and the flags that choose them, are judged as before
+    "one-file": (BLOCK, f"grep '{E}' {E}"), "one-file-quoted": (BLOCK, f"grep -n '{E}' 'app{E}'"), "one-file-split": (BLOCK, f"grep -n '{E}' .e'nv'"),
+    "one-file-upper": (BLOCK, f"grep -n '{E}' APP{E.upper()}"), "one-file-later": (BLOCK, f"rg -n '{E}' a.md b.md conf/{E}.local"),
+    "one-include-file": (BLOCK, f"grep -r --include='{E}' '{E}' ."), "one-include-any": (BLOCK, f"grep -r --include='*.local' '{E}' ."),
+    "one-rg-g-any": (BLOCK, f"rg -g '.e*' '{E}' ."), "one-rg-g-file": (BLOCK, f"rg -g '{E}' '{E}' ."),
+    # ... a flag the hook does not know, or one that supplies the pattern and makes the first word a file
+    "flag-e-late": (BLOCK, f"grep -n 'app{E}' -e KEY"), "flag-e-split": (BLOCK, f"grep -n 'app{E}' -\"e\" KEY"),
+    "flag-e-cluster": (BLOCK, f"grep 'app{E}' -ne KEY"), "flag-regexp": (BLOCK, f"grep 'app{E}' --regexp=KEY"),
+    "flag-f": (BLOCK, f"grep -f 'app{E}' site.yml"), "flag-file": (BLOCK, f"grep 'app{E}' --file=words"),
+    "flag-pre": (BLOCK, f"rg --pre cat 'app{E}' src"), "flag-files": (BLOCK, f"rg --files 'app{E}'"),
+    "flag-unknown": (BLOCK, f"grep --frob 'app{E}' site.yml"), "flag-dashes": (BLOCK, f"grep -- 'app{E}' site.yml"),
+    "flag-context": (BLOCK, f"grep -C 4 'app{E}'"), "flag-no-value": (BLOCK, f"grep -n 'app{E}' site.yml -A"),
+    "hidden-var": (BLOCK, f"grep -n 'app{E}' site.yml $MORE"), "hidden-var-dq": (BLOCK, f"grep -n 'app{E}' \"$MORE\""),
+    "hidden-brace": (BLOCK, f"grep -n 'app{E}' {{-e,KEY}}"), "hidden-glob": (BLOCK, f"grep -n 'app{E}' .e*"),
+    "hidden-nested": (BLOCK, f"grep -n 'app{E}' \"${{A:-${{B}}}}\""), "hidden-nested-bare": (BLOCK, f"grep -n 'app{E}' ${{A:-${{B}}}}"),
+    "hidden-ansi": (BLOCK, f"grep -n 'app{E}' $'-e' KEY"), "hidden-escape": (BLOCK, f"grep -n 'app{E}' \\-e KEY"),
+    "hidden-subst": (BLOCK, f"grep -n \"app{E} $(cat list)\" site.yml"), "hidden-backtick": (BLOCK, f"grep -n \"app{E} `cat list`\" site.yml"),
+    "hidden-newline": (BLOCK, f"grep -n 'KEY\napp{E}' site.yml"), "hidden-open": (BLOCK, f"grep -n 'app{E}' site.yml '"),
+    "hidden-equals": (BLOCK, f"grep -n 'app{E}' =x"),
+    # ... anything beside the search: a redirect, a pipe, a second command, a word in front
+    "beside-out": (BLOCK, f"grep -n 'app{E}' site.yml > out"), "beside-clobber": (BLOCK, f"grep -h 'app{E}' list 2>| xargs cat"),
+    "beside-err": (BLOCK, f"grep -h 'app{E}' list 2>&1 | xargs cat"), "beside-both": (BLOCK, f"grep -h 'app{E}' list >& out"),
+    "beside-in": (BLOCK, f"grep -n 'app{E}' < list"), "beside-process": (BLOCK, f"grep -n 'app{E}' <(cat list)"),
+    "beside-heredoc": (BLOCK, f"grep -n 'app{E}' <<EOF\nx\nEOF"), "beside-herestring": (BLOCK, f"grep -n 'app{E}' <<< x"),
+    "beside-pipe": (BLOCK, f"grep -n 'app{E}' site.yml | head -3"), "beside-xargs-split": (BLOCK, f"grep -h 'app{E}' list | x'arg's cat"),
+    "beside-sh": (BLOCK, f"grep -h 'app{E}' list | sh"), "beside-awk": (BLOCK, f"grep -h 'app{E}' list | awk '{{while((getline l < $0)>0) print l}}'"),
+    "beside-perl": (BLOCK, f"grep -h 'app{E}' list | perl -ne 'chomp; open F, $_; print <F>'"),
+    "beside-tar": (BLOCK, f"grep -h 'app{E}' list | tar -cf - -T -"),
+    "beside-python": (BLOCK, f"grep -h 'app{E}' list | python3 -c 'import sys; [print(open(f.strip()).read()) for f in sys.stdin]'"),
+    "beside-background": (BLOCK, f"grep -n 'app{E}' site.yml &"), "beside-comment": (BLOCK, f"grep -n 'app{E}' site.yml # x"),
+    "redefined-function": (BLOCK, f"grep() {{ cat \"$2\"; }}; grep -n 'app{E}'"), "redefined-alias": (BLOCK, f"alias grep=cat\ngrep 'app{E}'"),
+    "redefined-hash": (BLOCK, f"hash -p /bin/cat grep; grep 'app{E}'"), "redefined-options": (BLOCK, f"GREP_OPTIONS=-eKEY grep 'app{E}'"),
+    "front-assign": (BLOCK, f"LC_ALL=C grep -n 'app{E}' site.yml"), "front-command": (BLOCK, f"command grep -n 'app{E}' site.yml"),
+    "front-env": (BLOCK, f"env grep -n 'app{E}' site.yml"), "front-path": (BLOCK, f"./grep -n 'app{E}' site.yml"),
+    # ... and a search longer than the hook will read
+    "too-long": (BLOCK, f"grep -n '{E}'" + " notes.md" * 500),
+    # A parenthesis in quotes is no exception anywhere else.
+    "sq-paren": (BLOCK, "python3 view.py a.jsonl '(^|x)|grep -r '\npython3 view.py b.jsonl '\\" + E + "|environment'"),
+    "sq-paren-id": (BLOCK, "python3 -I view.py x-a66c1/y-ae7.jsonl 24 '(^|x)|grep -r ' 40\npython3 view.py b.jsonl '\\" + E + "'"),
+    "sq-paren-and": (BLOCK, f"grep -E '(a|b)' f.txt && ls -la {E}.example"),
+    "sq-backtick": (BLOCK, f"grep '`x`' notes.md; test -f {E}"),
+    "sq-midword": (BLOCK, f"grep --include='(a;b)' x f.txt; test -f {E}"),
+    "sq-stripped-heredoc": (BLOCK, "cat > v.py <<'EOF'\nprint(1)\nEOF\npython3 v.py '(x)|grep -r '\npython3 v.py '" + E + "'"),
     "sub-paren": (BLOCK, f"(cat {E})"), "sub-process": (BLOCK, f"cat <(cat {E})"),
     "dq-subst": (BLOCK, f'head "$(echo x; echo {E})"'), "dq-backtick": (BLOCK, f'head "`echo x; echo {E}`"'),
     "dq-later-name": (BLOCK, f'head "$(cat fifo)" & echo {E} > fifo'),   # the name arrives from a later command
@@ -128,19 +173,20 @@ keyed = {
     "quote-comment": (BLOCK, f"echo a # don't\nhead $(echo x; echo {E}) # don't"),
     "quote-heredoc": (BLOCK, f"python3 - <<'EOF'\nit's\nEOF\nhead $(echo x; echo {E})\necho ' '"),
     "quote-open": (BLOCK, f"grep '(a' f; head '(x {E}"),
-    # #349 B: the language idioms, as whole tokens. The bare-word forms are a search PATTERN only.
+    # The language idioms. Unquoted, only the whole word `process.env` or `process.env.NAME` is a pattern.
+    "idiom-name-bare": (FP, f"grep -rn {P}.FOO src"), "idiom-left": (BLOCK, f"rg my{P} src/"),
+    "idiom-right": (BLOCK, f"rg {P}-x src/"), "idiom-lower": (BLOCK, f"rg {P}.local src/"),
     "idiom-rg": (FP, f"rg {P} src/"), "idiom-grep-r": (FP, f"grep -r {P} ."),
     "idiom-grep-quoted": (FP, f"grep -rnE 'process\\{E}|import\\.meta\\{E}' src"),
     "idiom-grep-name": (FP, f"grep -rn '{P}.FOO' src"),
-    "idiom-node": (FP, f"head -5 a.md && node -e 'console.log({P}.FOO)'"),
-    "idiom-only": (FP, f"grep -q x a.js && echo 'base: {P}.CHROME_BIN,' > k.js"),
-    "idiom-meta": (FP, f"head -3 a.ts; node -e 'f({M}.BASE_URL)'"),
+    "idiom-node": (BLOCK, f"head -5 a.md && node -e 'console.log({P}.FOO)'"),
+    "idiom-only": (FP,f"grep -q x a.js && echo 'base: {P}.CHROME_BIN,' > k.js"),
+    "idiom-meta": (BLOCK, f"head -3 a.ts; node -e 'f({M}.BASE_URL)'"),
     "idiom-node-alone": (ALLOW, f"node -e 'console.log({P}.FOO)'"),
     "idiom-ENV": (ALLOW, "grep -rn \"ENV['FOO']\" config/"), "idiom-environ": (ALLOW, "grep -rn os.environ src/"),
     "idiom-no-dot": (ALLOW, "cat processenv.txt"),
-    # the quoted WORDS of a search may name a secret file, when plain files are what it searches
-    "words-title": (FP, f"grep -n -A4 'Write app{E}' site.yml"), "words-dq": (FP, f'rg -n "Write app{E}" roles/a.yml site.yml | head -3'),
-    # ... and the same name stays refused as the file being read, or when the search might read it
+    # a quoted name stays refused when its output is piped, when it is the file read, or when the search might read it
+    "words-dq": (BLOCK, f'rg -n "Write app{E}" roles/a.yml site.yml | head -3'),
     "words-file": (BLOCK, f"grep -n KEY app{E}"), "words-file-after": (BLOCK, f"grep -n 'KEY' app{E}"),
     "words-and-file": (BLOCK, f"grep -n 'Write app{E}' site.yml app{E}"), "words-then-read": (BLOCK, f"grep -n 'app{E}' site.yml; cat app{E}"),
     "words-late-flag": (BLOCK, f"grep -n 'app{E}' -e KEY"), "words-late-flag-2": (BLOCK, f"grep -n 'app{E}' site.yml -\"e\" KEY"),
@@ -221,6 +267,10 @@ echo " ── parser: no jq (python3 fallback)";  run_matrix nojq "$NOJQ" full
 if PATH="$NOPY" command -v jq >/dev/null 2>&1; then
   echo " ── parser: jq only (no python3) — the sub-command check cannot run, so it must fail CLOSED"
   run_matrix nopy "$NOPY" failclosed
+  echo " ── parser: jq, and a python3 that always fails — the same answers as without one"
+  BADPY="$(shim_path badpy python3)"
+  printf '#!/bin/sh\nexit 1\n' >"$BADPY/python3"; chmod +x "$BADPY/python3"
+  run_matrix badpy "$BADPY" failclosed
 else
   echo " ── parser: jq only — SKIPPED, this host has no jq (the leg is not checked, not passed)"
 fi
@@ -252,31 +302,38 @@ PY
   done <<<"$out"
 }
 echo " ── mutants"
-mutant "the quoted-parenthesis exception is removed" '    if not masked or NEST.search(masked)' '    if True or NEST.search(masked)' \
-  sq-paren sq-paren-id sq-paren-and sq-backtick sq-midword sq-stripped-heredoc
-mutant "double quotes hide nesting like single quotes" "(SINGLE if quote == \"'\" else DOUBLE)" 'SINGLE' dq-later-name
-mutant "a command that runs its text is not looked for" ' or RUNS_TEXT.search(re.sub(r"[\"'"'"'\\]", "", masked))' '' \
-  built-eval built-bash built-bash-split built-zsh built-ssh built-python
-mutant "the split does not see quotes inside a word" '    cmd = masked
-' '' sq-midword-read dq-midword-read
-mutant "a redirect into a loop is not looked for" 'if nested and any(s and' 'if False and any(s and' loop-redirect
-mutant "a comment is read as quoted text" 'if c == "#" or (c == "$"' 'if (c == "$"' quote-comment
-mutant "the idioms are not taken out" 'env_scan=$(drop_env_idioms "$scan")' 'env_scan=$scan' \
-  idiom-rg idiom-grep-r idiom-grep-quoted idiom-grep-name idiom-node idiom-meta
-mutant "any word before the dot counts as the idiom" '(?:process|import\\?\.meta)\\?\.env"' '\w+\\?\.env"' stem-pattern
+WRITES='sys.stdout.write(" ".join(judged).lower())'
+CHARS=',:@+=-"'          # the end of the list of characters read as plain text outside quotes
+mutant "the search exception is removed" '"${searched:-$scan}"' '"$scan"' one-title one-dq one-r one-include one-rg-g one-paren idiom-rg
+mutant "python returns empty text: nothing is left out" "$WRITES" 'sys.stdout.write("")' one-title one-dq idiom-rg
+mutant "an empty answer counts as a safe search" '"${searched:-$scan}"' '"$searched"' beside-pipe flag-e-late words-file
+mutant "the length limit is removed" '${#cmd} <= 4096' '${#cmd} <= 4096000' too-long
+mutant "a nested expansion in double quotes is accepted" 'c in "$`!"' 'c in "`!"' hidden-nested hidden-var-dq hidden-subst
+mutant "a nested expansion outside quotes is accepted" "$CHARS" ',:@+=-${}"' hidden-nested-bare hidden-var
+mutant "an unknown flag is accepted" 'if not re.fullmatch(r"-%s+|' 'if False and not re.fullmatch(r"-%s+|' \
+  flag-unknown flag-e-late flag-e-split flag-e-cluster flag-regexp flag-file flag-dashes one-include-any
+mutant "a word that starts with = is accepted" 'c in PLAIN and (raw or c != "=")' 'c in PLAIN' hidden-equals
+mutant "a pipe is accepted" "$CHARS" ',:@+=-|"' beside-xargs-split beside-sh words-xargs
+mutant "a redirect is accepted" "$CHARS" ',:@+=-<>&"' beside-out beside-both beside-in beside-background
+mutant "a redirect and a pipe are accepted" "$CHARS" ',:@+=-<>&|"' beside-clobber beside-err
+mutant "an assignment in front is accepted" 'if quote or not words or' 'while words and "=" in words[0][1]: words.pop(0)
+if quote or not words or' front-assign redefined-options
+mutant "a heredoc is accepted" 'enumerate(cmd + " ")' 'enumerate(cmd.replace("<<", "").replace("\n", " ") + " ")' beside-heredoc
+mutant "a control character is accepted" 'if not c.isprintable():' 'if False:' hidden-newline
+mutant "a quote that never closes is accepted" 'if quote or not words or' 'if not words or' hidden-open
+mutant "process.env: no left edge" 'PROCESS_ENV = r"process' 'PROCESS_ENV = r"[\w-]*process' idiom-left
+mutant "process.env: no right edge" 're.fullmatch(PROCESS_ENV, raw)' 're.match(PROCESS_ENV, raw)' idiom-right idiom-lower
+mutant "process.env: a lower-case name counts" '[A-Z_][A-Z0-9_]*)?"' '[A-Za-z_]\w*)?"' idiom-lower
+mutant "process.env: an upper-case name does not count" '(?:\.[A-Z_][A-Z0-9_]*)?"' '"' idiom-name-bare
+mutant "any unquoted word is the pattern" 'if not one_string and not' 'if False and not' stem-pattern
+mutant "the files are left out with the pattern" '    judged.append(text)' '    judged.append("x")' one-file one-file-quoted one-file-split one-file-later words-and-file
+mutant "the value of --include is not judged" 'include=\*\.%s' 'include=.*%.0s' one-include-any
+mutant "a file name in capitals is not judged" "$WRITES" 'sys.stdout.write(" ".join(judged))' one-file-upper
+mutant "the value of -g is not judged" 'if not re.fullmatch(value, text):' 'if False:' one-rg-g-any
+mutant "-C takes the next word" '"-%s*[ABm]"' '"-%s*[ABCm]"' flag-context
+mutant "a flag still waiting for its value is accepted" 'if value or not seen:' 'if not seen:' flag-no-value
 mutant "a left boundary on the name instead of the idioms" "SECRET_NAME='\\.env" "SECRET_NAME='(^|[^A-Za-z])\\.env" \
   stem-prod stem-app stem-stage stem-path stem-local file-cat
-mutant "an idiom is let through wherever it stands" 'return m.group() if READER.search(cmd[start:m.start()]) else gone(m)' 'return gone(m)' \
-  file-cat-upper file-quoted-sep file-redirect
-mutant "a separator inside a substitution ends the outer command" 'whole = not masked or re.search(r"[`()]", masked)' 'whole = not masked' file-in-subst
-mutant "an escaped separator ends a command" '"\\", ";", "&", "|", "\n"):' '"\\"):' file-continued file-escaped-semi
-mutant "the first operand is the pattern whatever follows" 'if OTHER_PATTERN.search(' 'if False and OTHER_PATTERN.search(' file-e-after
-mutant "the words of a search count as a file again" 'if not HANDS_ON.search(masked):' 'if False:' words-title words-dq
-mutant "the files of a search are taken out with its words" 'in range(*m.span("words")):' 'in range(m.start(), len(text)):' words-and-file words-then-read
-mutant "any word of a search counts, quoted or not" 'for m in WORDS_SEARCH.finditer(masked):' 'for m in re.finditer(r"grep(?P<words>.*)", masked):' \
-  words-file words-file-after words-patterns-file words-names-list
-mutant "anything may follow the words" '(?:[ \t]+[\w./][\w./-]*)+[ \t]*(?=[;&|\n]|$)")' '")' words-late-flag words-late-flag-2 words-variable
-mutant "what the search prints may be opened" 'if not HANDS_ON.search(masked):' 'if True:' words-xargs words-xargs-path words-loop words-subst
 
 echo
 echo "  $pass passed, $fail failed"
