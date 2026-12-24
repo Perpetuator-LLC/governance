@@ -428,12 +428,12 @@ def strip(cmd):
         owner = words[0] if words else ""
         ends = at.get((dash, tag), [])
         k = bisect.bisect_right(ends, i)
-        if k == len(ends):                                   # unterminated: keep everything
+        if k == len(ends) or owner not in ("cat", "tee"):    # unterminated, or not data: keep everything
             i += 1
             continue
         j = ends[k]
-        body = "\n".join(lines[i + 1:j])
-        if owner in ("cat", "tee") and (quoted or ("$(" not in body and "`" not in body)):
+        body ="\n".join(lines[i + 1:j])
+        if quoted or ("$(" not in body and "`" not in body):
             out.append(lines[j])                             # keep the terminator, drop the body
             i = j + 1
         else:
@@ -511,13 +511,14 @@ fi
 #   - a reader verb followed by the file's name, or by a variable that is given the name directly: in an
 #     assignment, or as a word of a `for NAME in` list;
 #   - sed, awk, cut, sort, nl or diff with the file, or such a variable, as an argument;
-#   - an input redirect from the file, or from such a variable. It passes only as the last sub-command, and
-#     only into `gh secret set`, `docker secret create`, `wc`, `shasum` or `sha256sum`;
+#   - an input redirect from the file, or from such a variable, unless it is the redirect of a `gh secret set`,
+#     `docker secret create`, `wc`, `shasum` or `sha256sum` that stands alone: no pipe after it, and no loop
+#     or group around it;
 #   - such a variable in text handed to another shell, to eval, or to a makefile read from stdin;
 #   - `env` mode: an inline JavaScript program that prints the whole environment.
-# An example file (`.example`, `.sample`, `.template`) is not the file, and a variable that is only given
-# such a name is refused only where its value is changed as it is used.
-# A heredoc body is read as a text of its own. The body of `git commit -F -` is a message, and is not read.
+# A variable that is only given an example name (`.example`, `.sample`, `.template`) is refused where it is
+# used with a bracket right after it, a change inside its braces, or a command substitution around it.
+# The same refusals hold inside a heredoc body, except in the message of a `git commit -F -`.
 # It prints one word, and only `clear` with a zero exit status allows: anything else is a refusal.
 second_reading() {  # <file|env> <cmd> <verb regex> <name regex> -> clear | read
   python3 - "$@" <<'PY' 2>/dev/null || printf 'failed'
@@ -532,25 +533,37 @@ def operands(seg):
     """The words of a sub-command that are not the target of a redirect."""
     return [w for k, (w, op) in enumerate(seg) if not op and not (k and seg[k - 1][1])]
 
-def is_message(seg, body, quoted):
-    """A heredoc body that is only the message of a git commit."""
+def is_message(seg, text, low, high, quoted):
+    """A heredoc body, text[low:high], that is only the message of a git commit."""
     ws = operands(seg)
     ws = ws[:1] + ws[3:] if ws[1:2] == ["-C"] else ws
     return (ws[:2] == ["git", "commit"] and ("-F", "-") in zip(ws, ws[1:]) and sum(op for w, op in seg) == 1
-            and (quoted or ("$(" not in body and "`" not in body)))
+            and (quoted or max(text.find("$(", low, high), text.find("`", low, high)) < 0))
 
-def words(text, bodies):
-    """Sub-commands, each a list of (word without its quotes, is it an operator). Heredoc bodies are taken
-    out and added to `bodies`."""
-    segs, cur, word, begun, brace, i, n = [], [], [], False, 0, 0, len(text)
-    start, wants, marks, ends = 0, False, [], None
+class Seg(list):
+    """A sub-command. `alone`: no pipe after it, and no parentheses around it but those of `$(`."""
+    alone = True
+
+def line_index(text):
+    """(dash, line) -> where that line starts and ends."""
+    ends, at = {}, 0
+    for line in text.split("\n"):
+        ends.setdefault(("", line), []).append((at, at + len(line)))
+        ends.setdefault(("-", line.lstrip("\t")), []).append((at, at + len(line)))
+        at += len(line) + 1
+    return ends
+
+def words(text, ends, i, n, bodies):
+    """The sub-commands of text[i:n], each a list of (word without its quotes, is it an operator). Heredoc
+    bodies are taken out, and where they start and end is added to `bodies`."""
+    segs, cur, word, begun, brace, start, wants, marks, parens = [], Seg(), [], False, 0, 0, False, [], []
     while i <= n:
         c = text[i] if i < n else "\n"
         if c in " \t\r" or c in OPS:
             if begun:
                 cur.append(("".join(word), False))
                 if wants and text[start:i] != "-":
-                    raw, tag = text[start:i], cur[-1][0]
+                    raw, tag = text[start:i].replace("\\\n", ""), cur[-1][0]
                     dash = raw[0] == "-"
                     marks.append((cur, "-" if dash or wants == "-" else "", tag[dash:], raw != tag))
                     wants = False
@@ -567,47 +580,50 @@ def words(text, bodies):
             if op.strip("<>") == "" or op in (">&", "<&", "&>", "&>>", ">|", ">>&"):
                 cur.append((op, True))
             else:                               # a separator; a redirect may follow it in the same run
+                cur.alone = all(parens) and (op[0] != "|" or op[:2] == "||")
                 segs.append(cur)
-                cur = [(op[-1], True)] if op[-1] in "<>" else []
+                cur = Seg([(op[-1], True)] if op[-1] in "<>" else [])
+                for k in range(i, j):
+                    if text[k] == "(":
+                        parens.append(text[k - 1:k] == "$")
+                    elif text[k] == ")" and parens:
+                        parens.pop()
             wants = op[-2:] == "<<" and op[-3:] != "<<<"
             i = j
             if marks and op[-1] == "\n":
-                if ends is None:                # (dash, line) -> where that line starts and ends
-                    ends, at = {}, 0
-                    for line in text.split("\n"):
-                        ends.setdefault(("", line), []).append((at, at + len(line)))
-                        ends.setdefault(("-", line.lstrip("\t")), []).append((at, at + len(line)))
-                        at += len(line) + 1
                 for seg, dash, tag, quoted in marks:
                     found = ends.get((dash, tag), [])
                     k = bisect.bisect_left(found, (i, 0))
-                    if k == len(found):         # no end: the lines are read as commands
+                    if k == len(found) or found[k][0] >= n:   # no end: the lines are read as commands
                         break
-                    body = text[i:found[k][0]]
-                    if not (op == "\n" and len(marks) == 1 and seg is segs[-1] and is_message(seg, body, quoted)):
-                        bodies.append(body)
+                    if not (op == "\n" and len(marks) == 1 and seg is segs[-1]
+                            and is_message(seg, text, i, found[k][0], quoted)):
+                        bodies.append((i, found[k][0]))
                     i = found[k][1] + 1
                 marks = []
             continue
         if c == "#" and not begun and not brace:
-            i = text.find("\n", i)
+            i = text.find("\n", i, n)
             i = n if i < 0 else i
+            continue
+        if c == "\\" and text[i + 1:i + 2] == "\n":   # the line goes on: no word starts here
+            i += 2
             continue
         if not begun:
             begun, start = True, i
         if c == "\\":
-            word.append(text[i + 1:i + 2].strip("\n"))
-            i += 2
+            word.append(text[i + 1:i + 2])
+            i = min(i + 2, n)
         elif c in "'\"":
             opened, size = i, len(word)
             if c == "'" and word[-1:] != ["$"]:
-                i = text.find("'", i + 1)
+                i = text.find("'", i + 1, n)
                 i = n if i < 0 else i
                 word.append(text[opened + 1:i])
             else:                               # "..." and $'...': a backslash escapes inside both
                 i += 1
                 while i < n and text[i] != c:
-                    m = INNER.match(text, i) if c == '"' else None
+                    m = INNER.match(text, i, n) if c == '"' else None
                     if m:
                         word.append(m.group())
                         i = m.end()
@@ -618,15 +634,17 @@ def words(text, bodies):
             i += 1
             if i > n:                           # never closed: a word to the end of the line, then read on
                 del word[size:]                 # (at most once for each kind of quote, so still one pass)
-                cur.append(("".join(word) + text[opened + 1:].split("\n", 1)[0], False))
+                k = text.find("\n", opened, n)
+                cur.append(("".join(word) + text[opened + 1:n if k < 0 else k], False))
                 i = opened + 1
         else:
-            m = PLAIN.match(text, i)
+            m = PLAIN.match(text, i, n)
             piece = m.group() if m else c
             brace += c == "{" and word[-1:] == ["$"]
             brace -= c == "}" and brace > 0
             word.append(piece)
             i += len(piece)
+    cur.alone = all(parens)
     segs.append(cur)
     return [s for s in segs if s]
 
@@ -671,7 +689,7 @@ def prints_env(seg):
         return False
     js = " ".join(args[k:])
     js = re.sub(r"\benv\s*:\s*(\{\s*\.\.\.)?process\.env\b", " ", js)   # handed to a child process
-    whole = re.compile(r"process\.env(?![\w.?])")
+    whole = re.compile(r"process\.env(?![\w.?]|\[\s*[\"'][A-Za-z_]\w*[\"']\s*\])")
     if re.match(r"-[a-z]?p|--print", args[k]):
         return bool(whole.search(js))
     out = re.search(r"console\.\w+\(|\.write\(|stringify\(|inspect\(|Object\.(entries|values)\(", js)
@@ -682,7 +700,7 @@ def reads_file(segs):
     def changed(text):
         """Does it use a variable with an example name in a way that may change the name?"""
         nested = "$(" in text or "`" in text
-        return any(var in example and (nested or (brace and after != "}"))
+        return any(var in example and (nested or (after != "}" if brace else after == "["))
                    for brace, var, after in USED.findall(text))
     def uses(text):
         return any(var in held for brace, var, after in USED.findall(text)) or changed(text)
@@ -703,9 +721,11 @@ def reads_file(segs):
         if ws[k:k + 1] in (["for"], ["select"]) and ws[k + 2:k + 3] == ["in"]:
             for w in ws[k + 3:]:
                 give(ws[k + 1], w)
-    before = ""
-    for n, seg in enumerate(segs):
+    before, around = "", 0                      # around: the loops and groups that are open here
+    for seg in segs:
         prog, args = program(seg)
+        first = (operands(seg) or [""])[0]
+        around = max(0, around + (first in ("do", "{")) - (first in ("done", "}")))
         ws = [w for w, op in seg]
         if prog == "grep":                      # a variable that is only the pattern opens no file
             k = next((k for k, a in enumerate(args) if not re.fullmatch(r"-[qxFnciEvwHhosl]+", a)), len(args))
@@ -718,7 +738,8 @@ def reads_file(segs):
             return True
         if prog in READERS and any(is_file(a) or uses(a) for a in args):
             return True
-        kept = n == len(segs) - 1 and sum(op for w, op in seg) == 1 and RECEIVER.fullmatch(" ".join(operands(seg)))
+        kept = (seg.alone and not around and sum(op for w, op in seg) == 1
+                and RECEIVER.fullmatch(" ".join(operands(seg))))
         for (op, is_op), (w, w_op) in zip(seg, seg[1:]):
             if is_op and not w_op and op in ("<", "<>") and (real(w) or uses(w)) and not (kept and op == "<"):
                 return True
@@ -735,9 +756,9 @@ def reads_file(segs):
         before = text
     return False
 
-segs, texts = [], [cmd]
-for text in texts:                              # grows while it is read: a body may hold a heredoc too
-    segs += words(text, texts)
+segs, ends, texts = [], line_index(cmd), [(0, len(cmd))]
+for low, high in texts:                         # grows while it is read: a body may hold a heredoc too
+    segs += words(cmd, ends, low, high, texts)
 print("read" if (any(map(prints_env, segs)) if mode == "env" else reads_file(segs)) else "clear")
 PY
 }
@@ -745,11 +766,11 @@ PY
 # written and in a copy without quotes and backslashes.
 MAY_READ='(cat|grep|rg|head|tail|less|more|sed|awk|cut|sort|nl|diff|sh|eval|make)[[:space:]]|\$\{?SHELL|<'
 both=$(printf '%s\n' "$scan"; printf '%s' "$scan" | tr -d "\"'\\\\")
-if printf '%s' "$both" | grep -qE "$SECRET_NAME" && printf '%s' "$both" | grep -qE "$MAY_READ|(sh|eval|make)\$" \
+if printf '%s' "$both" | grep -qE "$SECRET_NAME" && printf '%s' "$both" | grep -qE "$MAY_READ|(sed|awk|cut|sort|nl|diff|sh|eval|make)\$" \
    && [[ "$(second_reading file "$scan" '(cat|grep|rg|head|tail|less|more)\s' "$SECRET_NAME")" != clear ]]; then
   deny secret-file-second-reading "Reading .env files would expose secrets to the AI context. Use Secure Handoff: write a script with read -rs prompts for the user to run."
 fi
-if printf '%s' "$both" | grep -qF 'process.env' && printf '%s' "$both" | grep -qE '(^|[^A-Za-z0-9_.-])(node|nodejs|bun|deno)[[:space:]]' \
+if printf '%s' "$both" | grep -qF 'process.env' && printf '%s' "$both" | grep -qE '(^|[^A-Za-z0-9_.-])(node|nodejs|bun|deno)([[:space:]]|$)' \
    && [[ "$(second_reading env "$scan" x x)" != clear ]]; then
   deny whole-env-print "Printing the whole process environment would expose secrets to the AI context. Check only that the variable you need is set."
 fi
