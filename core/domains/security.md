@@ -1192,6 +1192,36 @@ on an advisory URL fails open the same way. **Where it is wrong:** a field optio
 reason, and reviewed as such; the defect is absent silently equalling pass, and permanence smuggled
 in through a deadline field.
 
+## A passed audit is true as of the time it ran, not of the tree it ran on
+
+**A check that reads outside data gives a verdict with a date.** A dependency audit that passed
+yesterday can fail today on the same lock file, because an advisory was published in between. So a
+merge that rests on such a verdict looks at *when* the run happened, and runs it again when the data may
+have moved since. Record the time beside the verdict, never the verdict alone.
+
+**Scope:** checks against a live outside list: vulnerability advisories, licence lists, malware and
+reputation feeds, deprecation notices. **Where it is wrong:** a check that depends on the tree alone
+(compiling, type checking, unit tests) says the same thing on an unchanged tree. So does an audit
+against a pinned copy of the list; there, keep a schedule for moving the pin.
+
+## A repaired firewall does not cut the connections that were opened while it was broken
+
+**A stateful packet filter that accepts established connections before it reaches its block rules keeps
+every connection opened during the gap.** Once the rules are back, the connection-tracking table still
+holds the flow, so the blocks never see it. The filter looks repaired, and the path it blocks is in use.
+
+**The repair therefore ends those flows too.** Either it deletes the tracked connections for the blocked
+paths right after it restores the rules, or the ruleset puts the blocks ahead of the established-accept
+and allows the reply traffic of each permitted path by name.
+
+**Prove it with one test that has two halves:** open a flow while the rules are missing, repair, and
+show that the old flow is dead *and* that the permitted path still works. The second half matters,
+because moving the accept is what breaks it.
+
+**Scope:** filters with connection tracking where missing rules are a *fault* that something repairs.
+**Where it is wrong:** a planned reload that must keep long sessions alive. There the
+established-accept comes first on purpose.
+
 ## Activating a repository's git hook manager on a shared machine is an install
 
 **A repository's hook manager (pre-commit, husky, a committed hooks directory wired through

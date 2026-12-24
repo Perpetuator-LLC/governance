@@ -1312,6 +1312,24 @@ it is cleared decide what it can mean.** Two halves, each a measured failure:
   selects the newest. A marker whose content the gate reads and compares (a version, a timestamp)
   can already tell a stale pass from a fresh one; reading it is the fix.
 
+## A sender that may act at most once writes its marker BEFORE it sends
+
+**When a repeated send is the costly mistake, record "sent" first and send second, and let a marker
+that cannot be written stop the send.** In the other order, a marker store that refuses writes turns
+one send into one send per run of the scheduler, with no limit, until a person notices. Failing the
+step after the send does not help: the message is already out, and the next run still finds no marker.
+
+- **Where a miss also matters,** write the marker in two states, *started* and *done*. A run that finds
+  *started* does not send again; it asks the receiver whether the first attempt arrived, or reports it.
+- **Prove it** with a marker store that refuses writes: two runs, zero sends, and a loud failure.
+- **Scope:** effects that outsiders see and that the receiver does not deduplicate (a notification, a
+  digest, an invoice, a charge). This is about a *send*. A marker that records that a deploy succeeded
+  is written after the target serves (*A "done" marker is written when the thing is up*, above).
+- **Where it is wrong:** an effect that must not be lost and is cheap to repeat, such as handing work to
+  a queue whose consumers deduplicate. Marking first there loses the item on a crash. Where the far side
+  honours an idempotency key, send that key instead. Decide which failure costs more, and write the
+  choice down, so that the order in the code is not an accident.
+
 ## "Merged" is not "the reviewed code merged" — a verdict pins a HEAD, a click picks a MOMENT
 
 **A review verdict names a commit. A merge names an instant. Nothing in a forge binds the two.**
@@ -4187,3 +4205,40 @@ wrong:** an action that is only correct on a deliberate exit. "Commit the pendin
 not fire on a crash or a timeout, because the user never confirmed it; binding it to the explicit
 action is the point, and widening it destroys data. Sort each end-of-session action first: *clear*
 (every ending) or *commit* (deliberate endings only).
+
+## A checked config file is not proof that the process runs on that file
+
+**Checking what a file says never checks that the program reads that file.** Where a flag, a mount, an
+environment variable or a reload can point the program at another file, both can be true at once: the
+checked file is right, and the running settings are wrong. Nothing reports it.
+
+**So check the link as its own condition.** Ask the running process which file it uses or which settings
+are in force, and compare that with what was checked. Where the process can't say, check whatever fixes
+the path (the unit file, the mount, the start command) **on the running instance**.
+
+**Prove it with a planted fault:** start the process on a second, wrong file. The check must go red. If it
+stays green, it measures the repository and not the deployment.
+
+**Scope:** settings whose source can be changed at start or at run time. The content check stays; it is
+not enough alone. **Where it is wrong:** a lint before the merge, which has no process to ask, and a
+program that can read only one fixed path.
+
+## Fixing a calculation does not fix the values it already stored
+
+**When a result is stored and later read as the current answer, a fix changes only what is written from
+then on.** The old rows keep the old answer, with no error and no mark, and every test of the new code
+passes. A ticket for such a fix is not done at the merge. It is done when one of these is true:
+
+- **the stored values were computed again,** and a sample worked out by hand matches; or
+- **the owner of the data accepted in writing what stays wrong:** how many rows, from which dates, and
+  who reads them.
+
+**Name the recalculation as its own line in the done-when, with its own check,** and look for copies
+further on: caches, summary tables, exports. The same holds for an importer that never imports again,
+and for a stricter validator that never looks at what it already accepted.
+
+**Scope:** stored results that claim to be current: derived figures, totals, cached prices, scores.
+**Where it is wrong:** a record of what was true or computed *then*: an audit log, an issued invoice, a
+published statement, a dated snapshot. Rewriting it destroys the record, so the fix applies forward
+only. Ask what the stored value claims, *this is the answer now* or *this is what we had then*, and
+don't use the second reading as an excuse to leave wrong current values in place.
