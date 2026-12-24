@@ -85,7 +85,8 @@ if [[ -z "$cmd" ]]; then
   exit 0
 fi
 
-# This gate answers within its limit for a text of up to 100000 characters. A longer one is refused here.
+# A command longer than this is refused. Measured at this length on one Mac, on bash 3.2 and 5.3, while this
+# check was written: the slowest of the paddings that were tried was answered in about 2 seconds.
 if (( ${#cmd} > 100000 )); then
   deny command-too-long "this command is longer than the 100000 characters this safety gate reads. Put the content in a file and name the file."
 fi
@@ -241,7 +242,14 @@ GIT_ENV_OVERRIDE_NAMES='GIT_CONFIG_COUNT|GIT_CONFIG_KEY_[0-9]+|GIT_CONFIG_VALUE_
 # Pure bash throughout (no helper program whose absence would change the verdict).
 cmd_names=$cmd
 GIT_ENV_READ_RX="[\$](${GIT_ENV_OVERRIDE_NAMES})([^A-Za-z0-9_]|\$)|[\$][{](${GIT_ENV_OVERRIDE_NAMES})([}#%/^,@?+-]|:[-+?])"
+# Each pass reads the whole text again, so the passes are counted, and the loop runs in the C locale, where
+# bash 3.2 replaces text much faster. The names are ASCII, so the answer is the same.
+git_env_reads=0 lc_all_set=${LC_ALL+x} lc_all_was=${LC_ALL-}
+LC_ALL=C
 while [[ "$cmd_names" =~ $GIT_ENV_READ_RX ]]; do
+  if (( ++git_env_reads > 20 )); then
+    deny git-env-read-count "this command reads the session's own git credential-helper override variables more than 20 times, which is more than this hook checks in one command. Split it into shorter commands."
+  fi
   # Group 2 is the character after a `$NAME` read: it is not part of the read, so it is put back.
   # The replacement is QUOTED. bash 5.2 and later read an unquoted `&` in a replacement as "the text
   # that matched", so a read followed by `&` (`echo $NAME&`) was put back whole and this loop never
@@ -255,6 +263,7 @@ while [[ "$cmd_names" =~ $GIT_ENV_READ_RX ]]; do
   fi
   cmd_names=$cmd_next
 done
+if [[ -n "$lc_all_set" ]]; then LC_ALL=$lc_all_was; else unset LC_ALL; fi
 # Then the quotes and backslashes go, as for every other check in this block.
 # With tr, whose time grows only with the length of the text. The loop serves a host without tr.
 names_bare=$(printf '%s' "$cmd_names" | tr -d "\"'\\\\")
@@ -395,11 +404,15 @@ SECRET_READ="cat\s+.*$SECRET_NAME|grep\s+.*$SECRET_NAME|rg\s+.*$SECRET_NAME|head
 strip_data_heredocs() {  # <cmd> -> <cmd> with data-only heredoc bodies removed; unchanged on any doubt
   if ! command -v python3 >/dev/null 2>&1; then printf '%s' "$1"; return 0; fi
   python3 - "$1" <<'PY' 2>/dev/null || printf '%s' "$1"
-import re, sys
+import bisect, re, sys
 cmd = sys.argv[1]
 MARK = re.compile(r"<<(-?)[ \t]*(?:'([A-Za-z_]\w*)'|\"([A-Za-z_]\w*)\"|([A-Za-z_]\w*)(?![\w'\"-]))")
 def strip(cmd):
     lines, out, i = cmd.split("\n"), [], 0
+    at = {}                                                  # (dash, line) -> where that line stands
+    for n, line in enumerate(lines):
+        at.setdefault(("", line), []).append(n)
+        at.setdefault(("-", line.lstrip("\t")), []).append(n)
     while i < len(lines):
         line = lines[i]
         out.append(line)
@@ -413,12 +426,12 @@ def strip(cmd):
         tag, quoted = sq or dq or bare, bool(sq or dq)
         words = re.split(r"&&|\|\||[;|&]", line[:m.start()])[-1].split()
         owner = words[0] if words else ""
-        j = i + 1
-        while j < len(lines) and (lines[j].lstrip("\t") if dash else lines[j]) != tag:
-            j += 1
-        if j == len(lines):                                  # unterminated: keep everything
+        ends = at.get((dash, tag), [])
+        k = bisect.bisect_right(ends, i)
+        if k == len(ends):                                   # unterminated: keep everything
             i += 1
             continue
+        j = ends[k]
         body = "\n".join(lines[i + 1:j])
         if owner in ("cat", "tee") and (quoted or ("$(" not in body and "`" not in body)):
             out.append(lines[j])                             # keep the terminator, drop the body
@@ -495,35 +508,60 @@ fi
 # right, the way a shell splits it: a quote may open anywhere in a word, a `#` starts a comment only where a
 # word starts, and a word is compared after its quotes and backslashes are gone. Within one sub-command it
 # refuses:
-#   - a reader verb followed by the file's name, or by a variable that holds the name anywhere in the
-#     command (an assignment, or a `for NAME in` list);
-#   - an input redirect from the file, or from such a variable: whatever runs is given the contents;
-#   - such a variable in text handed to another shell, or to a makefile read from stdin;
+#   - a reader verb followed by the file's name, or by a variable that is given the name directly: in an
+#     assignment, or as a word of a `for NAME in` list;
+#   - sed, awk, cut, sort, nl or diff with the file, or such a variable, as an argument;
+#   - an input redirect from the file, or from such a variable. It passes only as the last sub-command, and
+#     only into `gh secret set`, `docker secret create`, `wc`, `shasum` or `sha256sum`;
+#   - such a variable in text handed to another shell, to eval, or to a makefile read from stdin;
 #   - `env` mode: an inline JavaScript program that prints the whole environment.
-# It prints one word, and only `clear` allows: without that word the command is refused.
-# No pattern here may backtrack over a long text: the answer comes within the limit whatever the length.
+# An example file (`.example`, `.sample`, `.template`) is not the file, and a variable that is only given
+# such a name is refused only where its value is changed as it is used.
+# A heredoc body is read as a text of its own. The body of `git commit -F -` is a message, and is not read.
+# It prints one word, and only `clear` with a zero exit status allows: anything else is a refusal.
 second_reading() {  # <file|env> <cmd> <verb regex> <name regex> -> clear | read
-  python3 - "$@" <<'PY' 2>/dev/null
-import re, sys
+  python3 - "$@" <<'PY' 2>/dev/null || printf 'failed'
+import bisect, re, sys
 mode, cmd, verb, name = sys.argv[1:5]
 VERB, NAME = re.compile(verb), re.compile(name)
 OPS = "();<>|&\n"
 PLAIN = re.compile(r"[^\\'\"#${} \t\r();<>|&\n]+")
 INNER = re.compile(r"[^\\\"]+")
-def words(text):
-    """Sub-commands, each a list of (word without its quotes, is it an operator)."""
+
+def operands(seg):
+    """The words of a sub-command that are not the target of a redirect."""
+    return [w for k, (w, op) in enumerate(seg) if not op and not (k and seg[k - 1][1])]
+
+def is_message(seg, body, quoted):
+    """A heredoc body that is only the message of a git commit."""
+    ws = operands(seg)
+    ws = ws[:1] + ws[3:] if ws[1:2] == ["-C"] else ws
+    return (ws[:2] == ["git", "commit"] and ("-F", "-") in zip(ws, ws[1:]) and sum(op for w, op in seg) == 1
+            and (quoted or ("$(" not in body and "`" not in body)))
+
+def words(text, bodies):
+    """Sub-commands, each a list of (word without its quotes, is it an operator). Heredoc bodies are taken
+    out and added to `bodies`."""
     segs, cur, word, begun, brace, i, n = [], [], [], False, 0, 0, len(text)
+    start, wants, marks, ends = 0, False, [], None
     while i <= n:
         c = text[i] if i < n else "\n"
         if c in " \t\r" or c in OPS:
             if begun:
                 cur.append(("".join(word), False))
+                if wants and text[start:i] != "-":
+                    raw, tag = text[start:i], cur[-1][0]
+                    dash = raw[0] == "-"
+                    marks.append((cur, "-" if dash or wants == "-" else "", tag[dash:], raw != tag))
+                    wants = False
+                elif wants:
+                    wants = "-"
                 word, begun = [], False
-            if c in " \t\r":
+            if c in " \t\r" or i >= n:
                 i += 1
                 continue
             j = i + 1
-            while j < n and text[j] in OPS:
+            while j < n and text[j] in OPS and not (marks and text[j - 1] == "\n"):
                 j += 1
             op = text[i:j]
             if op.strip("<>") == "" or op in (">&", "<&", "&>", "&>>", ">|", ">>&"):
@@ -531,33 +569,57 @@ def words(text):
             else:                               # a separator; a redirect may follow it in the same run
                 segs.append(cur)
                 cur = [(op[-1], True)] if op[-1] in "<>" else []
+            wants = op[-2:] == "<<" and op[-3:] != "<<<"
             i = j
+            if marks and op[-1] == "\n":
+                if ends is None:                # (dash, line) -> where that line starts and ends
+                    ends, at = {}, 0
+                    for line in text.split("\n"):
+                        ends.setdefault(("", line), []).append((at, at + len(line)))
+                        ends.setdefault(("-", line.lstrip("\t")), []).append((at, at + len(line)))
+                        at += len(line) + 1
+                for seg, dash, tag, quoted in marks:
+                    found = ends.get((dash, tag), [])
+                    k = bisect.bisect_left(found, (i, 0))
+                    if k == len(found):         # no end: the lines are read as commands
+                        break
+                    body = text[i:found[k][0]]
+                    if not (op == "\n" and len(marks) == 1 and seg is segs[-1] and is_message(seg, body, quoted)):
+                        bodies.append(body)
+                    i = found[k][1] + 1
+                marks = []
             continue
         if c == "#" and not begun and not brace:
             i = text.find("\n", i)
             i = n if i < 0 else i
             continue
-        begun = True
+        if not begun:
+            begun, start = True, i
         if c == "\\":
             word.append(text[i + 1:i + 2].strip("\n"))
             i += 2
-        elif c == "'" and not (word and word[-1] == "$"):
-            j = text.find("'", i + 1)
-            j = n if j < 0 else j
-            word.append(text[i + 1:j])
-            i = j + 1
-        elif c in "'\"":                        # "..." and $'...': a backslash escapes inside both
+        elif c in "'\"":
+            opened, size = i, len(word)
+            if c == "'" and word[-1:] != ["$"]:
+                i = text.find("'", i + 1)
+                i = n if i < 0 else i
+                word.append(text[opened + 1:i])
+            else:                               # "..." and $'...': a backslash escapes inside both
+                i += 1
+                while i < n and text[i] != c:
+                    m = INNER.match(text, i) if c == '"' else None
+                    if m:
+                        word.append(m.group())
+                        i = m.end()
+                    else:
+                        k = 2 if text[i] == "\\" else 1
+                        word.append(text[i:i + k] if k == 1 or text[i + 1:i + 2] not in ('"', "'", "\\") else text[i + 1])
+                        i += k
             i += 1
-            while i < n and text[i] != c:
-                m = INNER.match(text, i) if c == '"' else None
-                if m:
-                    word.append(m.group())
-                    i = m.end()
-                else:
-                    k = 2 if text[i] == "\\" else 1
-                    word.append(text[i:i + k] if k == 1 or text[i + 1:i + 2] not in ('"', "'", "\\") else text[i + 1])
-                    i += k
-            i += 1
+            if i > n:                           # never closed: a word to the end of the line, then read on
+                del word[size:]                 # (at most once for each kind of quote, so still one pass)
+                cur.append(("".join(word) + text[opened + 1:].split("\n", 1)[0], False))
+                i = opened + 1
         else:
             m = PLAIN.match(text, i)
             piece = m.group() if m else c
@@ -569,17 +631,36 @@ def words(text):
     return [s for s in segs if s]
 
 ASSIGN = re.compile(r"([A-Za-z_]\w*)\+?=")
-USED = re.compile(r"\$\{?([A-Za-z_]\w*)")
-SUBST_READ = re.compile(r"\$\(\s*<([^\s;&|<>()]*)")
-SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "rbash", "fish", "csh", "tcsh", "$SHELL", "${SHELL}"}
-LEAD = {"do", "then", "else", "if", "while", "until", "!", "{", "sudo", "env", "command", "exec", "time", "nohup"}
-JS = {"node", "nodejs", "bun", "deno"}
+USED = re.compile(r"\$(\{?)([A-Za-z_]\w*)(?=(.?))", re.DOTALL)
+SUBST_READ = re.compile(r"\$\(\s*<\s*([^\s;&|<>()]*)")
+EXAMPLE = re.compile(r"[\w./~${}:+-]*\.(example|sample|template)")
+PLAIN_VALUE = re.compile(r"[\w./][\w./-]*")
+SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "$SHELL", "${SHELL}"}
+KEYWORDS = {"do", "then", "else", "if", "while", "until", "!", "{"}
+WRAPPERS = {"sudo", "env", "command", "exec", "time", "nohup", "timeout"}
+READERS = {"sed", "awk", "cut", "sort", "nl", "diff"}
+JS = {"node", "bun", "deno"}
+# What may be given the file on stdin: it stores the contents, or prints a count or a checksum.
+RECEIVER = re.compile(r"gh secret set( (?!--no-store)[\w./@=-]+)*|docker secret create( [\w./@=-]+)*"
+                      r"|wc( -[clmwL]+)*|(shasum|sha256sum)( -a ?\d+| -b| -t)*")
 
 def program(seg):
     """(program name, its operands), past assignments, keywords and wrappers."""
-    ws = [w for w, op in seg if not op]
-    k = next((k for k, w in enumerate(ws) if w not in LEAD and not ASSIGN.match(w)), len(ws))
+    ws, k, wrapped = operands(seg), 0, False
+    while k < len(ws) and (ws[k] in KEYWORDS or ws[k] in WRAPPERS or ASSIGN.match(ws[k])
+                           or (wrapped and re.fullmatch(r"-.*|\d+[smhd]?", ws[k]))):
+        wrapped = wrapped or ws[k] in WRAPPERS
+        k += 1
     return (ws[k].rsplit("/", 1)[-1], ws[k + 1:]) if k < len(ws) else ("", [])
+
+def real(text):
+    """Does the text name the file itself, and not only an example of it?"""
+    return any(NAME.search(part) and not EXAMPLE.fullmatch(part) for part in text.split())
+
+def is_file(word):
+    """Is this argument the file? A script for sed or awk that mentions the name is not."""
+    base = re.sub(r"\$\{\w+\}", "", word.rsplit("/", 1)[-1])
+    return real(base) and not re.search(r"[|^\\,#\"\s]", base)
 
 def prints_env(seg):
     prog, args = program(seg)
@@ -589,37 +670,60 @@ def prints_env(seg):
     if k is None:
         return False
     js = " ".join(args[k:])
-    js = re.sub(r"\benv\s*:\s*(\{\s*\.\.\.)?process\.env\b|Object\.keys\(\s*process\.env\b|\bin\s+process\.env\b", " ", js)
-    whole = re.compile(r"process\.env(?![\w.\[?])")
+    js = re.sub(r"\benv\s*:\s*(\{\s*\.\.\.)?process\.env\b", " ", js)   # handed to a child process
+    whole = re.compile(r"process\.env(?![\w.?])")
     if re.match(r"-[a-z]?p|--print", args[k]):
         return bool(whole.search(js))
     out = re.search(r"console\.\w+\(|\.write\(|stringify\(|inspect\(|Object\.(entries|values)\(", js)
     return bool(out and whole.search(js, out.end()))
 
 def reads_file(segs):
-    held = set()                                # variables that hold the file's name
+    held, example, odd = set(), set(), set()    # variables given the name, an example name, an unusual value
+    def changed(text):
+        """Does it use a variable with an example name in a way that may change the name?"""
+        nested = "$(" in text or "`" in text
+        return any(var in example and (nested or (brace and after != "}"))
+                   for brace, var, after in USED.findall(text))
+    def uses(text):
+        return any(var in held for brace, var, after in USED.findall(text)) or changed(text)
+    def give(var, value):
+        if real(value) or changed(value):
+            held.add(var)
+        elif NAME.search(value):
+            example.add(var)
+        if not PLAIN_VALUE.fullmatch(value):
+            odd.add(var)
     for seg in segs:
-        ws = [w for w, op in seg if not op]
+        ws = operands(seg)
         for w in ws:
             m = ASSIGN.match(w)
-            if m and NAME.search(w, m.end()):
-                held.add(m.group(1))
-        k = next((k for k, w in enumerate(ws) if w not in LEAD), 0)
-        if ws[k:k + 1] in (["for"], ["select"]) and ws[k + 2:k + 3] == ["in"] and any(map(NAME.search, ws[k + 3:])):
-            held.add(ws[k + 1])
-    uses = lambda text, at=0: any(v in held for v in USED.findall(text, at))
+            if m:
+                give(m.group(1), w[m.end():])
+        k = next((k for k, w in enumerate(ws) if w not in KEYWORDS), 0)
+        if ws[k:k + 1] in (["for"], ["select"]) and ws[k + 2:k + 3] == ["in"]:
+            for w in ws[k + 3:]:
+                give(ws[k + 1], w)
     before = ""
-    for seg in segs:
-        text = " ".join(w for w, op in seg)
-        m = VERB.search(text)
-        if m and (NAME.search(text, m.end()) or uses(text, m.end())):
-            return True
-        for (op, is_op), (w, w_op) in zip(seg, seg[1:]):
-            if is_op and not w_op and op in ("<", "<>") and (NAME.search(w) or uses(w)):
-                return True
-        if any(NAME.search(m.group(1)) or uses(m.group(1)) for m in SUBST_READ.finditer(text)):
-            return True
+    for n, seg in enumerate(segs):
         prog, args = program(seg)
+        ws = [w for w, op in seg]
+        if prog == "grep":                      # a variable that is only the pattern opens no file
+            k = next((k for k, a in enumerate(args) if not re.fullmatch(r"-[qxFnciEvwHhosl]+", a)), len(args))
+            m = re.fullmatch(r"\$(\{?)([A-Za-z_]\w*)(\}?)", args[k]) if k < len(args) else None
+            if m and m.group(2) not in odd and not any(a.startswith("-") for a in args[k + 1:]):
+                ws.remove(args[k])
+        text = " ".join(ws)
+        m = VERB.search(text)
+        if m and (real(text[m.end():]) or uses(text[m.end():])):
+            return True
+        if prog in READERS and any(is_file(a) or uses(a) for a in args):
+            return True
+        kept = n == len(segs) - 1 and sum(op for w, op in seg) == 1 and RECEIVER.fullmatch(" ".join(operands(seg)))
+        for (op, is_op), (w, w_op) in zip(seg, seg[1:]):
+            if is_op and not w_op and op in ("<", "<>") and (real(w) or uses(w)) and not (kept and op == "<"):
+                return True
+        if any(real(m.group(1)) or uses(m.group(1)) for m in SUBST_READ.finditer(text)):
+            return True
         if prog in SHELLS:
             stdin = not [a for a in args if not a.startswith("-")] or any(op == "<<<" for op, is_op in seg if is_op)
             if (stdin and uses(before + " " + text)) or (any(re.match(r"-\w*c$", a) for a in args) and uses(text)):
@@ -631,20 +735,22 @@ def reads_file(segs):
         before = text
     return False
 
-segs = words(cmd)
+segs, texts = [], [cmd]
+for text in texts:                              # grows while it is read: a body may hold a heredoc too
+    segs += words(text, texts)
 print("read" if (any(map(prints_env, segs)) if mode == "env" else reads_file(segs)) else "clear")
 PY
 }
 # It runs for a text that names the file and holds something that could read it, looked for in the text as
 # written and in a copy without quotes and backslashes.
-MAY_READ='(cat|grep|rg|head|tail|less|more|sh|eval|make)[[:space:]]|\$\{?SHELL|<'
+MAY_READ='(cat|grep|rg|head|tail|less|more|sed|awk|cut|sort|nl|diff|sh|eval|make)[[:space:]]|\$\{?SHELL|<'
 both=$(printf '%s\n' "$scan"; printf '%s' "$scan" | tr -d "\"'\\\\")
 if printf '%s' "$both" | grep -qE "$SECRET_NAME" && printf '%s' "$both" | grep -qE "$MAY_READ|(sh|eval|make)\$" \
    && [[ "$(second_reading file "$scan" '(cat|grep|rg|head|tail|less|more)\s' "$SECRET_NAME")" != clear ]]; then
   deny secret-file-second-reading "Reading .env files would expose secrets to the AI context. Use Secure Handoff: write a script with read -rs prompts for the user to run."
 fi
 if printf '%s' "$both" | grep -qF 'process.env' && printf '%s' "$both" | grep -qE '(^|[^A-Za-z0-9_.-])(node|nodejs|bun|deno)[[:space:]]' \
-   && [[ "$(second_reading env "$cmd" x x)" != clear ]]; then
+   && [[ "$(second_reading env "$scan" x x)" != clear ]]; then
   deny whole-env-print "Printing the whole process environment would expose secrets to the AI context. Check only that the variable you need is set."
 fi
 
@@ -754,7 +860,7 @@ fi
 harness_shell="${GOVERNANCE_HARNESS_SHELL:-${SHELL:-}}"
 if [[ "${harness_shell##*/}" == "zsh" ]] && command -v python3 >/dev/null 2>&1; then
   zsh_trap=$(python3 - "$cmd" <<'PY' 2>/dev/null
-import re, sys
+import bisect, re, sys
 cmd = sys.argv[1]
 MARK = re.compile(r"(?<!<)<<(?!<)(-?)[ \t]*(?:(\\)?([A-Za-z_]\w*)|'([A-Za-z_]\w*)'|\"([A-Za-z_]\w*)\")")
 
@@ -762,6 +868,10 @@ def blank_heredocs(text, quoted_only):
     """Heredoc bodies blanked. A QUOTED body is expanded by no shell. An unquoted body is expanded by
     THIS shell (zsh) while it is built, so it keeps its modifiers; no body is ever word-split."""
     lines, out, i = text.split("\n"), [], 0
+    at = {}                     # (dash, line) -> where that line stands
+    for n, line in enumerate(lines):
+        at.setdefault(("", line), []).append(n)
+        at.setdefault(("-", line.lstrip("\t")), []).append(n)
     while i < len(lines):
         out.append(lines[i])
         marks = list(MARK.finditer(lines[i]))
@@ -771,12 +881,12 @@ def blank_heredocs(text, quoted_only):
         m = marks[0]
         tag = m.group(3) or m.group(4) or m.group(5)
         quoted = bool(m.group(2) or m.group(4) or m.group(5))
-        j = i + 1
-        while j < len(lines) and (lines[j].lstrip("\t") if m.group(1) else lines[j]) != tag:
-            j += 1
-        if j == len(lines) or (quoted_only and not quoted):
+        ends = at.get((m.group(1), tag), [])
+        k = bisect.bisect_right(ends, i)
+        if k == len(ends) or (quoted_only and not quoted):
             i += 1
             continue
+        j = ends[k]
         out += [""] * (j - i - 1) + [lines[j]]
         i = j + 1
     return "\n".join(out)
@@ -826,18 +936,24 @@ spaced = {}
 for m in ASSIGN.finditer(b):
     if sb[m.start(1)] == "N" and re.search(r"\s", m.group(2)[1:-1]):
         spaced.setdefault(m.group(1), m.end())
-for name, after in spaced.items():
-    for m in re.finditer(r"\$(?:%s(?![A-Za-z0-9_])|\{%s\})" % (name, name), b):
-        if m.start() < after or sb[m.start()] != "N":
-            continue
-        seg = re.split(r"&&|\|\||[;|&\n(`]|\$\(", b[:m.start()])[-1]
-        words = [w for w in seg.split() if not re.match(r"[A-Za-z_]\w*=", w)]
-        if not words:
-            continue            # the right-hand side of an assignment is never split, in either shell
-        if words[0] in ("echo", "print", "printf"):
-            continue            # output reads the same as one argument or as several
-        print(f"split\t{name}")
-        sys.exit(0)
+# One pass, left to right: `seg` is where the current sub-command starts, past its finished assignments.
+SEP = re.compile(r"[;|&\n(`]")
+LEAD = re.compile(r"\s*(?:[A-Za-z_]\w*=\S*\s+)*")
+seg = seen = 0
+for m in re.finditer(r"\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)\})", b, re.ASCII):
+    name, here = m.group(1) or m.group(2), m.start()
+    if name not in spaced or here < spaced[name] or sb[here] != "N":
+        continue
+    for s in SEP.finditer(b, seen, here):
+        seg = s.end()
+    seen = here
+    seg = LEAD.match(b, seg, here).end()
+    if seg == here or re.compile(r"[A-Za-z_]\w*=").match(b, seg, here):
+        continue            # the right-hand side of an assignment is never split, in either shell
+    if re.compile(r"(?:echo|print|printf)(?!\S)").match(b, seg, here):
+        continue            # output reads the same as one argument or as several
+    print(f"split\t{name}")
+    sys.exit(0)
 PY
 )
   case "$zsh_trap" in
