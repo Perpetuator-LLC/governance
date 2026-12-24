@@ -85,6 +85,11 @@ if [[ -z "$cmd" ]]; then
   exit 0
 fi
 
+# This gate answers within its limit for a text of up to 100000 characters. A longer one is refused here.
+if (( ${#cmd} > 100000 )); then
+  deny command-too-long "this command is longer than the 100000 characters this safety gate reads. Put the content in a file and name the file."
+fi
+
 # Block MINTING A CREDENTIAL anywhere but the agent's own sandboxed shell.
 # A terminal-panel tool types into the HUMAN'S interactive shell: it has a TTY and no agent ancestor, so
 # a login script's own "refuse an agent" guard cannot see it, the credential lands in a session the human
@@ -251,7 +256,10 @@ while [[ "$cmd_names" =~ $GIT_ENV_READ_RX ]]; do
   cmd_names=$cmd_next
 done
 # Then the quotes and backslashes go, as for every other check in this block.
-for q in '"' "'" '\'; do cmd_names=${cmd_names//"$q"/}; done
+# With tr, whose time grows only with the length of the text. The loop serves a host without tr.
+names_bare=$(printf '%s' "$cmd_names" | tr -d "\"'\\\\")
+if [[ -n "$names_bare" ]]; then cmd_names=$names_bare
+else for q in '"' "'" '\'; do cmd_names=${cmd_names//"$q"/}; done; fi
 # The word may also start right after a positional parameter: `$1NAME=0` is `NAME=0` in a shell that
 # was given no arguments, which is every command an agent types.
 GIT_ENV_NAME_RX="(^|[^A-Za-z0-9_]|[\$][0-9])(${GIT_ENV_OVERRIDE_NAMES})([^A-Za-z0-9_]|\$)"
@@ -478,8 +486,166 @@ PY
 # line and the gate ALLOWED it. Joining the lines closes that; the per-sub-command check above then
 # splits on UNQUOTED newlines, so an ordinary multi-line command keeps today's line-wise behaviour.
 scan=$(strip_data_heredocs "$cmd")
+[[ -n "$scan" ]] || scan=$cmd   # no text back: read the whole command
 if printf '%s' "$scan" | tr '\n\r' '  ' | grep -qE "$SECRET_READ" && ! only_across_subcommands "$scan" "$SECRET_READ"; then
   deny secret-file-read "Reading .env files would expose secrets to the AI context. Use Secure Handoff: write a script with read -rs prompts for the user to run."
+fi
+
+# THE SECOND READING, beside the pattern above. It can only add a refusal. The text is read once, left to
+# right, the way a shell splits it: a quote may open anywhere in a word, a `#` starts a comment only where a
+# word starts, and a word is compared after its quotes and backslashes are gone. Within one sub-command it
+# refuses:
+#   - a reader verb followed by the file's name, or by a variable that holds the name anywhere in the
+#     command (an assignment, or a `for NAME in` list);
+#   - an input redirect from the file, or from such a variable: whatever runs is given the contents;
+#   - such a variable in text handed to another shell, or to a makefile read from stdin;
+#   - `env` mode: an inline JavaScript program that prints the whole environment.
+# It prints one word, and only `clear` allows: without that word the command is refused.
+# No pattern here may backtrack over a long text: the answer comes within the limit whatever the length.
+second_reading() {  # <file|env> <cmd> <verb regex> <name regex> -> clear | read
+  python3 - "$@" <<'PY' 2>/dev/null
+import re, sys
+mode, cmd, verb, name = sys.argv[1:5]
+VERB, NAME = re.compile(verb), re.compile(name)
+OPS = "();<>|&\n"
+PLAIN = re.compile(r"[^\\'\"#${} \t\r();<>|&\n]+")
+INNER = re.compile(r"[^\\\"]+")
+def words(text):
+    """Sub-commands, each a list of (word without its quotes, is it an operator)."""
+    segs, cur, word, begun, brace, i, n = [], [], [], False, 0, 0, len(text)
+    while i <= n:
+        c = text[i] if i < n else "\n"
+        if c in " \t\r" or c in OPS:
+            if begun:
+                cur.append(("".join(word), False))
+                word, begun = [], False
+            if c in " \t\r":
+                i += 1
+                continue
+            j = i + 1
+            while j < n and text[j] in OPS:
+                j += 1
+            op = text[i:j]
+            if op.strip("<>") == "" or op in (">&", "<&", "&>", "&>>", ">|", ">>&"):
+                cur.append((op, True))
+            else:                               # a separator; a redirect may follow it in the same run
+                segs.append(cur)
+                cur = [(op[-1], True)] if op[-1] in "<>" else []
+            i = j
+            continue
+        if c == "#" and not begun and not brace:
+            i = text.find("\n", i)
+            i = n if i < 0 else i
+            continue
+        begun = True
+        if c == "\\":
+            word.append(text[i + 1:i + 2].strip("\n"))
+            i += 2
+        elif c == "'" and not (word and word[-1] == "$"):
+            j = text.find("'", i + 1)
+            j = n if j < 0 else j
+            word.append(text[i + 1:j])
+            i = j + 1
+        elif c in "'\"":                        # "..." and $'...': a backslash escapes inside both
+            i += 1
+            while i < n and text[i] != c:
+                m = INNER.match(text, i) if c == '"' else None
+                if m:
+                    word.append(m.group())
+                    i = m.end()
+                else:
+                    k = 2 if text[i] == "\\" else 1
+                    word.append(text[i:i + k] if k == 1 or text[i + 1:i + 2] not in ('"', "'", "\\") else text[i + 1])
+                    i += k
+            i += 1
+        else:
+            m = PLAIN.match(text, i)
+            piece = m.group() if m else c
+            brace += c == "{" and word[-1:] == ["$"]
+            brace -= c == "}" and brace > 0
+            word.append(piece)
+            i += len(piece)
+    segs.append(cur)
+    return [s for s in segs if s]
+
+ASSIGN = re.compile(r"([A-Za-z_]\w*)\+?=")
+USED = re.compile(r"\$\{?([A-Za-z_]\w*)")
+SUBST_READ = re.compile(r"\$\(\s*<([^\s;&|<>()]*)")
+SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "rbash", "fish", "csh", "tcsh", "$SHELL", "${SHELL}"}
+LEAD = {"do", "then", "else", "if", "while", "until", "!", "{", "sudo", "env", "command", "exec", "time", "nohup"}
+JS = {"node", "nodejs", "bun", "deno"}
+
+def program(seg):
+    """(program name, its operands), past assignments, keywords and wrappers."""
+    ws = [w for w, op in seg if not op]
+    k = next((k for k, w in enumerate(ws) if w not in LEAD and not ASSIGN.match(w)), len(ws))
+    return (ws[k].rsplit("/", 1)[-1], ws[k + 1:]) if k < len(ws) else ("", [])
+
+def prints_env(seg):
+    prog, args = program(seg)
+    if prog not in JS:
+        return False
+    k = next((k for k, a in enumerate(args) if re.match(r"-[a-z]?[ep]|--(eval|print)|eval$", a)), None)
+    if k is None:
+        return False
+    js = " ".join(args[k:])
+    js = re.sub(r"\benv\s*:\s*(\{\s*\.\.\.)?process\.env\b|Object\.keys\(\s*process\.env\b|\bin\s+process\.env\b", " ", js)
+    whole = re.compile(r"process\.env(?![\w.\[?])")
+    if re.match(r"-[a-z]?p|--print", args[k]):
+        return bool(whole.search(js))
+    out = re.search(r"console\.\w+\(|\.write\(|stringify\(|inspect\(|Object\.(entries|values)\(", js)
+    return bool(out and whole.search(js, out.end()))
+
+def reads_file(segs):
+    held = set()                                # variables that hold the file's name
+    for seg in segs:
+        ws = [w for w, op in seg if not op]
+        for w in ws:
+            m = ASSIGN.match(w)
+            if m and NAME.search(w, m.end()):
+                held.add(m.group(1))
+        k = next((k for k, w in enumerate(ws) if w not in LEAD), 0)
+        if ws[k:k + 1] in (["for"], ["select"]) and ws[k + 2:k + 3] == ["in"] and any(map(NAME.search, ws[k + 3:])):
+            held.add(ws[k + 1])
+    uses = lambda text, at=0: any(v in held for v in USED.findall(text, at))
+    before = ""
+    for seg in segs:
+        text = " ".join(w for w, op in seg)
+        m = VERB.search(text)
+        if m and (NAME.search(text, m.end()) or uses(text, m.end())):
+            return True
+        for (op, is_op), (w, w_op) in zip(seg, seg[1:]):
+            if is_op and not w_op and op in ("<", "<>") and (NAME.search(w) or uses(w)):
+                return True
+        if any(NAME.search(m.group(1)) or uses(m.group(1)) for m in SUBST_READ.finditer(text)):
+            return True
+        prog, args = program(seg)
+        if prog in SHELLS:
+            stdin = not [a for a in args if not a.startswith("-")] or any(op == "<<<" for op, is_op in seg if is_op)
+            if (stdin and uses(before + " " + text)) or (any(re.match(r"-\w*c$", a) for a in args) and uses(text)):
+                return True
+        elif prog == "eval" and uses(text):
+            return True
+        elif prog in ("make", "gmake") and ("-f -" in text or "-f-" in text) and uses(before + " " + text):
+            return True
+        before = text
+    return False
+
+segs = words(cmd)
+print("read" if (any(map(prints_env, segs)) if mode == "env" else reads_file(segs)) else "clear")
+PY
+}
+# It runs for a text that names the file and holds something that could read it, looked for in the text as
+# written and in a copy without quotes and backslashes.
+MAY_READ='(cat|grep|rg|head|tail|less|more|sh|eval|make)[[:space:]]|\$\{?SHELL|<'
+both=$(printf '%s\n' "$scan"; printf '%s' "$scan" | tr -d "\"'\\\\")
+if printf '%s' "$both" | grep -qE "$SECRET_NAME" && printf '%s' "$both" | grep -qE "$MAY_READ|(sh|eval|make)\$" \
+   && [[ "$(second_reading file "$scan" '(cat|grep|rg|head|tail|less|more)\s' "$SECRET_NAME")" != clear ]]; then
+  deny secret-file-second-reading "Reading .env files would expose secrets to the AI context. Use Secure Handoff: write a script with read -rs prompts for the user to run."
+fi
+if printf '%s' "$both" | grep -qF 'process.env' && printf '%s' "$both" | grep -qE '(^|[^A-Za-z0-9_.-])(node|nodejs|bun|deno)[[:space:]]' \
+   && [[ "$(second_reading env "$cmd" x x)" != clear ]]; then
+  deny whole-env-print "Printing the whole process environment would expose secrets to the AI context. Check only that the variable you need is set."
 fi
 
 # Block READING THE OPERATOR'S LIVE SECRET SESSION from an agent process. A measured incident: a
