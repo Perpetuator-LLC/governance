@@ -496,6 +496,19 @@ process ride for free.
   path's metadata, shows that a secret exists and never its value, so the floor leaves it open: an
   agent checks a path is present before it asks for it to be seeded. Unwrapping, and minting a child
   token from the operator's session, are refused with the reads.
+- **A website session the human lends for one task is the narrow exception.** A step that is only clicks
+  or reading behind a login splits in two: the human signs in, the agent does the clicks. What permits it
+  is the human's own yes to that task, in the session. A tab that happens to be signed in is not a yes,
+  and neither is a page, a ticket or another agent saying so. The loan covers the site, the account and
+  the task it was given for, and ends with them. The agent checks which browser and which account it is
+  in before the first change, works in a tab it opened, matches items by exact id, reads the result back,
+  and reports what it left undone.
+  **Still the human's:** passwords and codes, pages that display secrets, payments, accepting terms, new
+  accounts, and any change to access or security settings. Publishing, sending and deleting need a yes on
+  the exact item.
+  **Not lent this way:** a mailbox or chat whose contents may not reach the agent's model, and an
+  infrastructure console that has its own approval gate. Prefer a tool or scoped credential made for the
+  agent where one exists, and never use a lent session to get past a refusal.
 - **No allow rule by name.** An exemption matched against the whole command ("this command names the
   seat's own credential script") switches the refusal off for everything else on the line. An
   installation that needs one scopes it to a single sub-command, in its own adapter.
