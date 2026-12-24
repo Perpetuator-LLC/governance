@@ -283,7 +283,7 @@ check_blocked "$E_EXP" 'export GIT_CONFIG_PARAMETER\S (a backslash inside the na
 check_blocked "$E_CNT" "GIT_CONFIG_COU''NT=2 with a second key"
 check_blocked "$E_UNS" "unset GIT_CONFIG_COU''NT"
 mutant "the name rule reads the command with its quotes left in" \
-  'cmd_names=${cmd_names//"$q"/}' ':' \
+  'names_bare=$(printf '"'"'%s'"'"' "$cmd_names" | tr -d "\"'"'"'\\\\")' 'names_bare=$cmd_names' \
   "$E_KEY" "$E_VAL" "$E_PAR" "$E_EXP" "$E_CNT" "$E_UNS"
 
 echo " · a guarded name is refused as a whole word, however the shell is asked to change it"
@@ -378,19 +378,25 @@ timed_blocked "$T_AND" 'echo $NAME&& NAME=0 git ...'
 timed_blocked "$T_BG" 'echo $NAME& unset NAME; git ...'
 timed_allowed 'echo $GIT_CONFIG_COUNT& wait' 'a read sent to the background, nothing else'
 timed_allowed 'echo $GIT_CONFIG_COUNT&& echo $GIT_TERMINAL_PROMPT& wait' 'two reads, each followed by an ampersand'
-# The two mutants below only bite where an unquoted `&` in a replacement means "the matched text":
+# The three mutants below only bite where an unquoted `&` in a replacement means "the matched text":
 # bash 5.2 and later with patsub_replacement on (the default). An older bash has no such reading.
 if bash -c 'shopt -q patsub_replacement' 2>/dev/null; then
-  if python3 - "$GATE" "$TMP/unquote-gate.sh" "$TMP/unquote-noguard-gate.sh" <<'PY'
+  # Two refusals end that loop: the no-progress one, and the limit on the number of reads. So the last
+  # mutant takes out both; the one before it shows that the limit alone still refuses the three rows.
+  if python3 - "$GATE" "$TMP/unquote-gate.sh" "$TMP/unquote-count-gate.sh" "$TMP/unquote-noguard-gate.sh" <<'PY'
 import sys
-src, a, b = sys.argv[1:4]
+src, a, b, c = sys.argv[1:5]
 s = open(src).read()
 old_q, new_q = '/"$read_tail"}', '/$read_tail}'
 old_g, new_g = 'if (( ${#cmd_next} >= ${#cmd_names} )); then', 'if false; then'
-if s.count(old_q) != 1 or s.count(old_g) != 1:
+old_n, new_n = 'if (( ++git_env_reads > 20 )); then', 'if false; then'
+if s.count(old_q) != 1 or s.count(old_g) != 1 or s.count(old_n) != 1:
     sys.exit(1)
-open(a, "w").write(s.replace(old_q, new_q))
-open(b, "w").write(s.replace(old_q, new_q).replace(old_g, new_g))
+s = s.replace(old_q, new_q)
+open(a, "w").write(s)
+s = s.replace(old_g, new_g)
+open(b, "w").write(s)
+open(c, "w").write(s.replace(old_n, new_n))
 PY
   then
     REAL_GATE="$GATE"
@@ -401,19 +407,26 @@ PY
     done
     [[ $bad == 0 ]] && pass "mutant caught by the no-progress refusal: the replacement left unquoted (3 rows refused for that reason, none timed out)" \
       || fail "mutant NOT caught by the no-progress refusal: the replacement left unquoted ($bad of 3 rows)"
+    GATE="$TMP/unquote-count-gate.sh"; bad=0
+    for c in "$T_AMP" "$T_AND" "$T_BG"; do
+      run_timed 60 "$c"; rc=$?
+      { [[ "$rc" == "2" ]] && grep -q 'more than 20 times' "$TMP/err"; } || { bad=$((bad + 1)); printf '        rc=%s under the mutant: %s\n' "$rc" "$c"; }
+    done
+    [[ $bad == 0 ]] && pass "mutant caught by the limit on reads: the same, with the no-progress refusal removed (3 rows refused for that reason)" \
+      || fail "mutant NOT caught by the limit on reads: the same, with the no-progress refusal removed ($bad of 3 rows)"
     GATE="$TMP/unquote-noguard-gate.sh"; bad=0
     for c in "$T_AMP" "$T_AND" "$T_BG"; do
       run_timed 5 "$c"; rc=$?
       [[ "$rc" == "124" ]] || { bad=$((bad + 1)); printf '        rc=%s under the mutant (expected 124, no answer): %s\n' "$rc" "$c"; }
     done
-    [[ $bad == 0 ]] && pass "mutant killed: the replacement left unquoted and the no-progress refusal removed (3 rows get no answer in time)" \
-      || fail "mutant survived: the replacement left unquoted and the no-progress refusal removed ($bad of 3 rows)"
+    [[ $bad == 0 ]] && pass "mutant killed: the replacement left unquoted and the no-progress refusal and the limit on reads removed (3 rows get no answer in time)" \
+      || fail "mutant survived: the replacement left unquoted and the no-progress refusal and the limit on reads removed ($bad of 3 rows)"
     GATE="$REAL_GATE"
   else
     fail "mutant not built: the unquoted replacement (the gate text it edits is gone; re-aim it)"
   fi
 else
-  echo "  (skipped: the two unquoted-replacement mutants need bash 5.2 or later; this bash reads & literally)"
+  echo "  (skipped: the three unquoted-replacement mutants need bash 5.2 or later; this bash reads & literally)"
 fi
 
 echo " · the character after a read is put back, so the next word still starts where it did"

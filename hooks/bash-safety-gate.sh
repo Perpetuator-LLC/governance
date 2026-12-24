@@ -243,19 +243,22 @@ GIT_ENV_OVERRIDE_NAMES='GIT_CONFIG_COUNT|GIT_CONFIG_KEY_[0-9]+|GIT_CONFIG_VALUE_
 cmd_names=$cmd
 GIT_ENV_READ_RX="[\$](${GIT_ENV_OVERRIDE_NAMES})([^A-Za-z0-9_]|\$)|[\$][{](${GIT_ENV_OVERRIDE_NAMES})([}#%/^,@?+-]|:[-+?])"
 # Each pass reads the whole text again, so the passes are counted, and the loop runs in the C locale, where
-# bash 3.2 replaces text much faster. The names are ASCII, so the answer is the same.
+# bash 3.2 handles a long text much faster. The names are ASCII, so the answer is the same. Only the text of
+# the read goes through the replacement; what stands before it and after it is cut off by its length.
 git_env_reads=0 lc_all_set=${LC_ALL+x} lc_all_was=${LC_ALL-}
 LC_ALL=C
-while [[ "$cmd_names" =~ $GIT_ENV_READ_RX ]]; do
+GIT_ENV_READ_AND_REST_RX="($GIT_ENV_READ_RX)(.*)\$"
+while [[ "$cmd_names" =~ $GIT_ENV_READ_AND_REST_RX ]]; do
   if (( ++git_env_reads > 20 )); then
     deny git-env-read-count "this command reads the session's own git credential-helper override variables more than 20 times, which is more than this hook checks in one command. Split it into shorter commands."
   fi
-  # Group 2 is the character after a `$NAME` read: it is not part of the read, so it is put back.
+  # Group 1 is the read, and group 6 is everything after it.
+  # Group 3 is the character after a `$NAME` read: it is not part of the read, so it is put back.
   # The replacement is QUOTED. bash 5.2 and later read an unquoted `&` in a replacement as "the text
   # that matched", so a read followed by `&` (`echo $NAME&`) was put back whole and this loop never
   # ended. A hook that times out refuses nothing, and every check after this one is lost with it.
-  read_tail=${BASH_REMATCH[2]}
-  cmd_next=${cmd_names/"${BASH_REMATCH[0]}"/"$read_tail"}
+  read_text=${BASH_REMATCH[1]} read_tail=${BASH_REMATCH[3]} read_rest=${BASH_REMATCH[6]}
+  cmd_next=${cmd_names:0:${#cmd_names}-${#read_text}-${#read_rest}}${read_text/"$read_text"/"$read_tail"}$read_rest
   # Every pass must make the text shorter. One that does not can only repeat for ever, so it is
   # refused here rather than left to a timeout.
   if (( ${#cmd_next} >= ${#cmd_names} )); then

@@ -190,6 +190,8 @@ cases = [
     (BLOCK, f"git commit -F - <<'EOF' | sh\nsort < {E}\nEOF"), (BLOCK, f"git hash-object -F - <<'EOF'\nsort < {E}\nEOF"),
     # a heredoc ends at the next line with its end word
     (FP, f"cat > a <<'E'\nx\nE\ncat > b <<'E'\nmore {E}\nE"), (BLOCK, f"cat > a <<'E'\nx\nE\ncat {E}\ncat > b <<'E'\ny\nE"),
+    #   ... and an end word indented with a tab ends only a `<<-` heredoc
+    (BLOCK, f"x <<E\n\tE\n'\nE\nsort {E}'"), (FP, f"x <<-E\n\tE\n'\nE\nsort {E}'"),
     # heredocs inside heredocs, each with its own end word, at full length: answered in 3 seconds
     (BLOCK, nested(f"sort {E}", ""), 3), (BLOCK, nested("ls", f"sort {E}"), 3), (BLOCK, nested("ls", f"cat {E}"), 3),
     (FP, nested("ls", f"ls -la {E}; head a.txt"), 3),
@@ -199,6 +201,14 @@ cases = [
     (BLOCK, "echo " + "a " * 50001), (FP, "echo " + "a " * 40000 + f"; ls -la {E}; head a.txt"),
     (BLOCK, "echo " + '"a" ' * 5000 + f"; cat {E}"), (BLOCK, "<<E\n" * 20000 + f"cat {E}"),
     (BLOCK, "echo " + "${GIT_TERMINAL_PROMPT} " * 3000), (ALLOW, "echo " + "${GIT_TERMINAL_PROMPT} " * 20),
+    #   ... and in 3 seconds with a letter outside ASCII
+    (ALLOW, "echo $GIT_TERMINAL_PROMPT " + "é" * 99900, 3), (ALLOW, "echo " + "$GIT_TERMINAL_PROMPT " * 20 + "é" * 99500, 3),
+    (BLOCK, "echo " + "$GIT_TERMINAL_PROMPT " * 21 + "é" * 99500, 3),
+    (BLOCK, "echo $GIT_TERMINAL_PROMPT " + "é" * 99900 + "; GIT_TERMINAL_PROMPT=1 ls", 3),
+    (ALLOW, "echo " + "é" * 99500 + " $GIT_TERMINAL_PROMPT" * 20, 3), (ALLOW, "echo " + ("é" * 4900 + " $GIT_TERMINAL_PROMPT ") * 20, 3),
+    (BLOCK, "echo " + "é" * 99500 + " $GIT_TERMINAL_PROMPT" * 21, 3),
+    # a space outside ASCII counts as a space, in the locale the hook was started with
+    (BLOCK, f"cat\u2003{E}"),
     (ALLOW, "x='a b'; echo " + "$x " * 30000),
     # controls
     (ALLOW, "ls -la"), (ALLOW, "git status"),

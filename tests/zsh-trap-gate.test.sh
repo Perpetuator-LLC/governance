@@ -70,6 +70,7 @@ allows $Z 'M="hello world"; echo $M'
 allows $Z 'R="a b"; ls ${=R}'
 allows $Z 'R="a b"; S=$R; ls "$S"'
 allows $Z 'R="a b"; ls $RX'
+allows $Z 'ls $R; R="a b"'   # used before it holds a space
 # A body fed to bash runs under bash, where the unquoted form is the correct idiom.
 allows $Z "bash <<'SH'${NL}R=\"a b\"; ls \$R${NL}SH"
 
