@@ -1326,8 +1326,10 @@ only the run that created it sends. Read-then-write lets two overlapping runs bo
 
 - **Where a miss also matters,** write the marker in two states, *started* and *done*. A run that finds
   *started* does not send again; it asks the receiver whether the first attempt arrived, or reports it.
-  Only proof that nothing arrived (the receiver says so, or the connection was refused before anything
-  was sent) releases the claim, and the run that has that proof records it. A timeout is not proof.
+  The claim is released only by the claiming run itself, when its connection was refused before anything
+  was sent, or by a later run that knows the claiming run has ended, that nothing is still in transit,
+  *and* that the receiver has nothing. Release and new claim are one atomic step, so that only one run
+  takes over. A timeout proves none of this.
 - **Prove it** twice: a marker store that refuses writes (two runs, zero sends, a loud failure), and two
   runs started together (one send).
 - **Scope:** effects that outsiders see and that the receiver does not deduplicate (a notification, a
@@ -3595,9 +3597,9 @@ pictured.
 
 **So for an UNATTENDED job, read the environment the job actually inherits before assuming a clean
 start** — as the launcher sees it, not as your interactive shell does, which is a different process
-with a different parent. An environment can hold secrets, so have the job itself print the one variable
-you need, or only *present / missing*; never dump the whole environment. Then either **pin** the value the job needs, or **validate** the
-inherited one with the operation the job depends on (*does this agent socket hold an identity?*, not
+with a different parent. Have the job itself print the one variable you need, and only *present / missing*
+for one that may hold a secret; never dump the whole environment. Then either **pin** the value the job
+needs, or **validate** the inherited one with the operation the job depends on (*does this agent socket hold an identity?*, not
 *is the variable set?*), and fail loudly on a mismatch.
 
 **Measured:** a backup job used `${SSH_AUTH_SOCK:-<intended agent>}` for five days while its launcher
@@ -4223,9 +4225,11 @@ environment variable or a reload can point the program at another file, both can
 checked file is right, and the running settings are wrong. Nothing reports it.
 
 **So check the link as its own condition.** Ask the running process for the named, non-secret settings
-you checked. If it reports only a path, also show that it loaded the file after the last change, and
-that no flag or variable overrides the setting you checked. If it reports neither, check what fixes the
-path (unit file, mount, start command) on the running instance.
+you checked. A reported path is weaker evidence: a tool can print a path whose settings it did not apply
+(*A config file read only from the tool's input root goes inert when the input widens*, above), and a
+flag or an environment variable can override one value of the right file. If it reports only a path, also
+show that it loaded the file after the last change and that nothing overrides the setting. If it reports
+neither, check what fixes the path (unit file, mount, start command) on the running instance.
 **Never dump all settings, the environment or the full command line:** they can hold secrets; print the
 one field, or present/missing (`security.md` → *The BLIND PIPELINE*).
 
@@ -4249,10 +4253,10 @@ passes. A ticket for such a fix is not done at the merge. It is done when one of
 
 **Name the recalculation as its own line in the done-when, with its own check,** and look for copies
 further on: caches, summary tables, exports. Deploy the fix first and recompute after it, or the old
-code writes wrong values again, and keep the old values restorable. **Values that a person corrected by
-hand are left out, or listed for that person;** a recalculation would undo them without a word. The same
-holds for an importer that never imports again, and for a stricter validator that never looks at what it
-already accepted.
+code writes wrong values again, and keep the old values restorable. **Leave out, and list, the rows
+that a person corrected by hand and the rows whose original inputs are gone:** recomputing overwrites the
+first and invents the second. The same holds for an importer that never imports again, and for a stricter
+validator that never looks at what it already accepted.
 
 **Scope:** stored results that claim to be current: derived figures, totals, cached prices, scores.
 **Where it is wrong:** a record of what was true or computed *then*: an audit log, an issued invoice, a

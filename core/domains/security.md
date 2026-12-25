@@ -1209,25 +1209,28 @@ under the rule.
 
 ## A repaired firewall does not cut the connections that were opened while it was broken
 
-**A stateful packet filter that accepts established connections before it reaches its block rules keeps
-every connection opened during the gap.** Once the rules are back, the connection-tracking table still
-holds the flow, so the blocks never see it. The filter looks repaired, and the path it blocks is in use.
+**Where a stateful packet filter accepts established connections before its block rules, a connection
+opened during the gap can outlive the repair.** While the connection-tracking table holds the flow, its
+packets match that accept and never reach the blocks. The filter looks repaired, and the path it blocks
+is in use. *Inferred from documented Linux connection tracking, not measured here: the proof below
+decides for your filter.*
 
 **The repair therefore ends those flows too.** Put the blocks ahead of the established-accept, and allow
 each permitted path's replies by connection state and reply direction, never by source port alone. Or
-delete the tracked connections after the rules are back **and** stop either side from re-creating them:
-a tracker may adopt a TCP flow mid-stream, and a packet from the protected side can re-open TCP or UDP
-through an outbound allow. Deleting alone is not enough. **When nobody knows why the rules were gone,
-save the list of tracked connections first:** it is the record of who got in, and deleting it destroys
-that evidence.
+delete the tracked connections after the rules are back. With either one, also stop both sides from
+re-creating the flow: Linux by default picks up a TCP connection mid-stream (kernel documentation,
+`nf_conntrack_tcp_loose`), so a packet from the protected side may re-open it through an outbound allow,
+and UDP has no handshake to prevent the same. **When nobody knows why the rules were gone, save the list
+of tracked connections first:** it is the record of who got in, and deleting it destroys that evidence.
 
 **Prove it on a disposable host or network namespace, never by dropping live rules:** open a flow while
 the rules are missing, repair, send from *both* ends, and show that the old flow is dead *and* that the
 permitted path still works. Moving the accept is what breaks the second half.
 
-**Scope:** filters with connection tracking where missing rules are a *fault* that something repairs.
-**Where it is wrong:** a planned reload that must keep long sessions alive. There the
-established-accept comes first on purpose.
+**Scope:** filters with connection tracking, where a block was missing by *fault* or, the mirror case,
+where a new block is added to a live filter: the flow it should stop may already be open. A filter that
+re-checks open sessions when its rules change may need only the proof. **Where it is wrong:** a planned
+reload that must keep long sessions alive. There the established-accept comes first on purpose.
 
 ## Activating a repository's git hook manager on a shared machine is an install
 
