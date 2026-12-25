@@ -1302,7 +1302,9 @@ it is cleared decide what it can mean.** Two halves, each a measured failure:
   failed"*: the old marker survives the failed attempt, and the next gate reads it as a pass, failing
   open toward the dangerous step. Measured, in review before it ran: a cutover gated on a
   restore-drill marker that nothing cleared, so a re-run whose drill failed would still have cut
-  over. A run that only checks, and changes nothing, leaves the marker alone.
+  over. A run that only checks, and changes nothing, leaves the marker alone. **Clearing is wrong for a
+  send:** there the marker is a claim that stops the second one (*A sender that may act at most once
+  writes its marker BEFORE it sends*, below).
 - **Prove the gate on both sides:** a failed attempt leaves it closed (the next step refuses), and a
   successful one leaves it open.
 - **Scope:** a marker consumed as a gate or as an idempotence check. A step that CONSTITUTES the
@@ -1319,16 +1321,22 @@ that cannot be written stop the send.** In the other order, a marker store that 
 one send into one send per run of the scheduler, with no limit, until a person notices. Failing the
 step after the send does not help: the message is already out, and the next run still finds no marker.
 
+**Writing the marker is an atomic claim:** create-if-absent or a unique key, durable before the send, and
+only the run that created it sends. Read-then-write lets two overlapping runs both send.
+
 - **Where a miss also matters,** write the marker in two states, *started* and *done*. A run that finds
   *started* does not send again; it asks the receiver whether the first attempt arrived, or reports it.
-- **Prove it** with a marker store that refuses writes: two runs, zero sends, and a loud failure.
+- **Prove it** twice: a marker store that refuses writes (two runs, zero sends, a loud failure), and two
+  runs started together (one send).
 - **Scope:** effects that outsiders see and that the receiver does not deduplicate (a notification, a
   digest, an invoice, a charge). This is about a *send*. A marker that records that a deploy succeeded
-  is written after the target serves (*A "done" marker is written when the thing is up*, above).
+  is written after the target serves (*A "done" marker is written when the thing is up*, above). For a
+  period with nothing to send, see *An "exactly once per period" writer marks the no-op path too*, below.
 - **Where it is wrong:** an effect that must not be lost and is cheap to repeat, such as handing work to
   a queue whose consumers deduplicate. Marking first there loses the item on a crash. Where the far side
-  honours an idempotency key, send that key instead. Decide which failure costs more, and write the
-  choice down, so that the order in the code is not an accident.
+  honours an idempotency key, send one derived from the item or period, the same on every retry; it
+  replaces the marker only for as long as the receiver remembers it. Decide which failure costs more,
+  and write the choice down, so that the order in the code is not an accident.
 
 ## "Merged" is not "the reviewed code merged" — a verdict pins a HEAD, a click picks a MOMENT
 
@@ -4212,16 +4220,18 @@ action is the point, and widening it destroys data. Sort each end-of-session act
 environment variable or a reload can point the program at another file, both can be true at once: the
 checked file is right, and the running settings are wrong. Nothing reports it.
 
-**So check the link as its own condition.** Ask the running process which file it uses or which settings
-are in force, and compare that with what was checked. Where the process can't say, check whatever fixes
-the path (the unit file, the mount, the start command) **on the running instance**.
+**So check the link as its own condition.** Ask the running process for the named, non-secret settings
+you checked. If it reports only a path, also show that it loaded the file after the last change. If it
+reports neither, check what fixes the path (unit file, mount, start command) on the running instance.
+**Never dump all settings, the environment or the full command line:** they can hold secrets; print the
+one field, or present/missing (`security.md` → *The BLIND PIPELINE*).
 
-**Prove it with a planted fault:** start the process on a second, wrong file. The check must go red. If it
-stays green, it measures the repository and not the deployment.
+**Prove it with a planted fault, on a throwaway instance:** start it on a second, wrong file. The check
+must go red. If it stays green, it measures the repository and not the deployment.
 
 **Scope:** settings whose source can be changed at start or at run time. The content check stays; it is
 not enough alone. **Where it is wrong:** a lint before the merge, which has no process to ask, and a
-program that can read only one fixed path.
+program that reads one fixed path afresh on every use.
 
 ## Fixing a calculation does not fix the values it already stored
 
@@ -4234,8 +4244,9 @@ passes. A ticket for such a fix is not done at the merge. It is done when one of
   who reads them.
 
 **Name the recalculation as its own line in the done-when, with its own check,** and look for copies
-further on: caches, summary tables, exports. The same holds for an importer that never imports again,
-and for a stricter validator that never looks at what it already accepted.
+further on: caches, summary tables, exports. Deploy the fix first and recompute after it, or the old
+code writes wrong values again, and keep the old values restorable. The same holds for an importer that
+never imports again, and for a stricter validator that never looks at what it already accepted.
 
 **Scope:** stored results that claim to be current: derived figures, totals, cached prices, scores.
 **Where it is wrong:** a record of what was true or computed *then*: an audit log, an issued invoice, a
