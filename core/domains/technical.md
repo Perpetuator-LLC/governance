@@ -1326,6 +1326,8 @@ only the run that created it sends. Read-then-write lets two overlapping runs bo
 
 - **Where a miss also matters,** write the marker in two states, *started* and *done*. A run that finds
   *started* does not send again; it asks the receiver whether the first attempt arrived, or reports it.
+  Only proof that nothing arrived (the receiver says so, or the connection was refused before anything
+  was sent) releases the claim, and the run that has that proof records it. A timeout is not proof.
 - **Prove it** twice: a marker store that refuses writes (two runs, zero sends, a loud failure), and two
   runs started together (one send).
 - **Scope:** effects that outsiders see and that the receiver does not deduplicate (a notification, a
@@ -3592,9 +3594,9 @@ line, because the line is correct: it does exactly what it says, for a situation
 pictured.
 
 **So for an UNATTENDED job, read the environment the job actually inherits before assuming a clean
-start** — the launcher's own view of it (`launchctl print gui/$(id -u)/<label>`, `systemctl show -p
-Environment <unit>`, the runner's env dump), not your interactive shell's, which is a different
-process with a different parent. Then either **pin** the value the job needs, or **validate** the
+start** — as the launcher sees it, not as your interactive shell does, which is a different process
+with a different parent. An environment can hold secrets, so have the job itself print the one variable
+you need, or only *present / missing*; never dump the whole environment. Then either **pin** the value the job needs, or **validate** the
 inherited one with the operation the job depends on (*does this agent socket hold an identity?*, not
 *is the variable set?*), and fail loudly on a mismatch.
 
@@ -4221,8 +4223,9 @@ environment variable or a reload can point the program at another file, both can
 checked file is right, and the running settings are wrong. Nothing reports it.
 
 **So check the link as its own condition.** Ask the running process for the named, non-secret settings
-you checked. If it reports only a path, also show that it loaded the file after the last change. If it
-reports neither, check what fixes the path (unit file, mount, start command) on the running instance.
+you checked. If it reports only a path, also show that it loaded the file after the last change, and
+that no flag or variable overrides the setting you checked. If it reports neither, check what fixes the
+path (unit file, mount, start command) on the running instance.
 **Never dump all settings, the environment or the full command line:** they can hold secrets; print the
 one field, or present/missing (`security.md` → *The BLIND PIPELINE*).
 
@@ -4231,7 +4234,8 @@ must go red. If it stays green, it measures the repository and not the deploymen
 
 **Scope:** settings whose source can be changed at start or at run time. The content check stays; it is
 not enough alone. **Where it is wrong:** a lint before the merge, which has no process to ask, and a
-program that reads one fixed path afresh on every use.
+program that reads one fixed path afresh on every use, with no mount in between: a mount of a single
+file can keep showing the old file after the source was replaced.
 
 ## Fixing a calculation does not fix the values it already stored
 
@@ -4245,8 +4249,10 @@ passes. A ticket for such a fix is not done at the merge. It is done when one of
 
 **Name the recalculation as its own line in the done-when, with its own check,** and look for copies
 further on: caches, summary tables, exports. Deploy the fix first and recompute after it, or the old
-code writes wrong values again, and keep the old values restorable. The same holds for an importer that
-never imports again, and for a stricter validator that never looks at what it already accepted.
+code writes wrong values again, and keep the old values restorable. **Values that a person corrected by
+hand are left out, or listed for that person;** a recalculation would undo them without a word. The same
+holds for an importer that never imports again, and for a stricter validator that never looks at what it
+already accepted.
 
 **Scope:** stored results that claim to be current: derived figures, totals, cached prices, scores.
 **Where it is wrong:** a record of what was true or computed *then*: an audit log, an issued invoice, a

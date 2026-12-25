@@ -1195,15 +1195,17 @@ in through a deadline field.
 ## A passed audit is true of the tree and the time it ran, not of the tree alone
 
 **A check that reads outside data gives a verdict with a date.** A dependency audit that passed
-yesterday can fail today on the same lock file, because an advisory was published in between. So a
-merge that rests on such a verdict looks at *when* the run happened, and runs it again when the data may
-have moved since. Record the time beside the verdict, never the verdict alone. A failed audit can be
-out of date too: the advisory may have been withdrawn or narrowed.
+yesterday can fail today on the same lock file, because an advisory was published in between. So the
+gate states the maximum age of such a verdict, and a merge that rests on an older one runs the check
+again. Record the time beside the verdict, never the verdict alone. A failed audit can be out of date
+too: the advisory may have been withdrawn or narrowed.
 
 **Scope:** checks against a live outside list: vulnerability advisories, licence lists, malware and
-reputation feeds, deprecation notices. **Where it is wrong:** a check that depends on the tree alone
-(compiling, type checking, unit tests) says the same thing on an unchanged tree. So does an audit
-against a pinned copy of the list; there, keep a schedule for moving the pin.
+reputation feeds, deprecation notices. **Where it is wrong:** a check with pinned tools that reads no
+clock, no network and no dated waiver (compiling, type checking, most unit tests) says the same thing
+on an unchanged tree. So does an audit against a pinned copy of the list; there, keep a schedule for
+moving the pin. A test that compares with today's date, or a waiver that expires, puts even these back
+under the rule.
 
 ## A repaired firewall does not cut the connections that were opened while it was broken
 
@@ -1215,7 +1217,9 @@ holds the flow, so the blocks never see it. The filter looks repaired, and the p
 each permitted path's replies by connection state and reply direction, never by source port alone. Or
 delete the tracked connections after the rules are back **and** stop either side from re-creating them:
 a tracker may adopt a TCP flow mid-stream, and a packet from the protected side can re-open TCP or UDP
-through an outbound allow. Deleting alone is not enough.
+through an outbound allow. Deleting alone is not enough. **When nobody knows why the rules were gone,
+save the list of tracked connections first:** it is the record of who got in, and deleting it destroys
+that evidence.
 
 **Prove it on a disposable host or network namespace, never by dropping live rules:** open a flow while
 the rules are missing, repair, send from *both* ends, and show that the old flow is dead *and* that the
