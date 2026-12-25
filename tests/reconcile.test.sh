@@ -236,6 +236,11 @@ rc="$(gov reconcile --home "$H")"
 check "an adapter part that is a file, not a directory ⇒ refused (exit 1)" \
   "[ '$rc' = '1' ] && status_of refused 'org-vault/.governance/skills'"
 rm "$ORG/.governance/skills"
+put "$ORG/.governance/lib" "not a directory"
+rc="$(gov reconcile --home "$H")"
+check "…and so is a lib that is a file: the scripts that source from it would find nothing" \
+  "[ '$rc' = '1' ] && status_of refused 'org-vault/.governance/lib'"
+rm "$ORG/.governance/lib"
 printf '@GOVERNANCE.md\n' >> "$CL/CLAUDE.md"
 rc="$(gov reconcile --home "$H")"
 check "@GOVERNANCE.md twice in a CLAUDE.md ⇒ refused, never rewritten" \

@@ -122,12 +122,12 @@ BACKUPS = ".governance-backup"
 BACKUP_RX = re.compile(r"\A\d{8}T\d{6}-\d{6}Z\Z")
 MANIFEST = os.path.join(".governance", "manifest.json")
 ADAPTER_DIR = ".governance"          # the organisation layer, inside its vault
-ADAPTER_PARTS = ("skills", "hooks", "agents", "bin", "domains", "settings", "scheduled-tasks")
+ADAPTER_PARTS = ("skills", "hooks", "agents", "bin", "lib", "domains", "settings", "scheduled-tasks")
 GOV_MD, CLAUDE_MD, IMPORT_LINE = "GOVERNANCE.md", "CLAUDE.md", "@GOVERNANCE.md"
 MARK_BEGIN, MARK_END = "<!-- governance:begin -->", "<!-- governance:end -->"
 # HARNESS (the per-harness registry) and HARNESSES (its name order) are defined below, just above
 # build_plan() — after the per-harness plan/hook_configs functions they reference.
-LINKED_PARTS = ("skills", "hooks", "agents", "bin")
+LINKED_PARTS = ("skills", "hooks", "agents", "bin", "lib")
 # Grok's names for the tools a Claude matcher names: its documented alias table, checked against a captured
 # payload. Grok aliases `Bash` itself, but its file-CREATE tool is `write`, lowercase and
 # absent from that table, so a `Write` matcher left to the alias would miss every new file. Map explicitly.
@@ -497,7 +497,7 @@ def build_plan(repo, adapters, local, harnesses):
     core_agents = os.path.join(repo, "core", "AGENTS.md")
     if not os.path.isfile(core_agents):
         raise Refusal(f"core instruction file not found: {core_agents}")
-    # (name, root of skills/hooks/agents/bin/settings/scheduled-tasks, root of AGENTS.md and domains/)
+    # (name, root of skills/hooks/agents/bin/lib/settings/scheduled-tasks, root of AGENTS.md and domains/)
     layers = [("core", repo, os.path.join(repo, "core"))]
     for i, a in enumerate(adapters, 1):
         if not os.path.isdir(a):

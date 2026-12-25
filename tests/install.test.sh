@@ -62,6 +62,9 @@ put "$A1/agents/helper.md"           "helper"
 put "$A1/harness/grok/agents/worker.md"  "grok worker"
 put "$A1/harness/grok/agents/helper.md"  "grok helper override"
 put "$A1/bin/orgtool"                "orgtool"
+put "$A1/lib/prompt.sh"              "ask_operator() { echo asked; }"
+put "$C/lib/shared.sh"               "shared_helper() { :; }"
+mkdir -p "$A1/lib/__pycache__"
 put "$A1/scheduled-tasks/daily/SKILL.md" "daily"
 put "$A1/settings/claude.json" '{"permissions": {"deny": ["Bash(adapter-deny*)"], "allow": ["Bash(ls*)"]},
  "model": "adapter-model",
@@ -138,6 +141,12 @@ check "a skill-name collision goes to the later layer" \
 check "…and is reported" "grep -q 'COLLISION  skills/shared: core overridden by adapter 1' '$TMP/install.out'"
 check "hooks, agents and bin hold per-file symlinks from core and adapters" \
   "[ -L '$H/.claude/hooks/gate.sh' ] && [ -L '$H/.claude/hooks/extra.sh' ] && [ -L '$H/.claude/agents/reviewer.md' ] && [ -L '$H/.claude/agents/helper.md' ] && [ -L '$H/.claude/bin/tool' ] && [ -L '$H/.claude/bin/orgtool' ]"
+# A shell library an operator's script SOURCES (`. ~/.claude/lib/prompt.sh`). When lib/ was not linked, every
+# such script stopped at its first line on the operator's machine, while tests that set their own path passed.
+check "lib holds per-file symlinks from core and adapters, and a folder inside it is not linked" \
+  "[ -L '$H/.claude/lib/shared.sh' ] && [ \"\$(readlink '$H/.claude/lib/prompt.sh')\" = '$A1/lib/prompt.sh' ] && [ ! -e '$H/.claude/lib/__pycache__' ]"
+check "…and a script can source it from the home and call its function" \
+  "[ \"\$(bash -c '. \"$H/.claude/lib/prompt.sh\" && ask_operator')\" = 'asked' ]"
 check "a symlinked skills/ is replaced by a real directory without writing through the old link" \
   "snap '$TMP/old-skills' | cmp -s - '$TMP/old-skills.before' && [ ! -e '$H/.claude/skills/legacy' ]"
 check "a hook in hooks/ that no layer provides is left alone" \
