@@ -43,8 +43,9 @@ the three lines answer: *what happens with my decision, and why was I needed?*
 human's verb and drops the condition that gated it (*"file it upstream"*, without *"once you have
 checked whether a newer version fixes it"*) parks work an agent could have done. Name the precondition
 and its owner, and if an agent can run it, run it first. On a re-raise, read the source, not the
-record: a record that has been re-parked twice is evidence about the record. Before a person touches a
-key, check that the identity that will act can see the resource and may act on it. **Where it is wrong:**
+record: a record that has been re-parked twice is evidence about the record. Before you ask a person to
+approve with a hardware key, check that the identity that will act can see the resource and may act on
+it. **Where it is wrong:**
 when the precondition is itself gated (a secret, production), the ask is ripe as it stands; name both
 gates.
 

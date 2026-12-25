@@ -189,9 +189,10 @@ this*. Read the refusal as a routing signal before you report it upward as a blo
 **Litmus:** if the recipe contains inline SQL or a `python -c` against a prod service, stop and write
 the command/script instead. Verification counts as interaction — "check how many rows are expired" is
 a management command, not a paste-block of SQL. Ad-hoc commands are for read-only diagnosis only.
-**A shared, long-lived environment is applied from the merged default branch, not from the branch under
-review:** the next apply from another branch would undo the unmerged change. This does not bind a plan,
-or an environment made to be thrown away.
+**A shared, long-lived environment is applied from a merged commit (the default branch, or the release
+commit that was tested), not from the branch under review:** the next apply from another branch would undo
+the unmerged change. This does not bind a plan, an environment made to be thrown away, or an urgent fix
+cut from the deployed revision, which is merged right after.
 
 ## A done-when names the COMMITTED SURFACE that takes its receipt
 
@@ -963,7 +964,8 @@ four kinds of entry and no others:
   other directory holds linked worktrees, **including one inside a clone** (`<repo>/.worktrees/`):
   a scan of the top level cannot see it, so it is checked by asking each clone for its worktrees.
   A detector or an index that walks a tree skips second checkouts and prints how many it skipped, or it
-  counts each file once per copy; a tool whose subject is the copies reads them all.
+  counts each file once per copy; a tool whose subject is the copies reads them all. **A scan for secrets
+  or private data also reads every copy,** because a second checkout can hold files the first one lacks.
   **Scope:** a coding harness that creates and removes worktrees in its own directory owns their
   lifecycle; they are listed, not counted, and a leftover is that harness's cleanup to run.
 - `<root>/_ref/<name>`: third-party clones you only read. A fork you commit to and propose from is a
@@ -1099,6 +1101,9 @@ the ones still to do.
 
 **Scope:** a config that several services share and read only at start. **Where it is wrong:** a change
 confined to the named service. Widening that deploy restarts healthy services for nothing.
+
+**Where a proxy reloads by itself, start the new backend first.** Merging the change that moves a live
+address is then the moment it takes effect, and an address whose backend does not exist yet is an outage.
 
 ## A deployable repo stands alone — the stack-repo properties
 
@@ -1318,8 +1323,13 @@ edge or load balancer with a fixed timeout.
 and so may a send whose confirmation failed. Only an explicit refusal means it did not. Report which of
 the two it was, and re-read the target before a retry, because a retry repeats the effect.
 
+**A refusal answers only the attempt and the step it belongs to.** A call that does several things can be
+refused at the last one after the first took effect, and a client that retries by itself can get "already
+exists" because its first attempt worked.
+
 **Scope:** calls with an outside effect: send, pay, merge, provision. **Where it is wrong:** an endpoint
-that honours an idempotency key. There a retry with the same key is safe.
+that honours an idempotency key. There a retry with the same key is safe for as long as the receiver
+remembers the key; after that, re-read the target first.
 
 ## A "done" marker is written when the thing is up, and cleared when an attempt begins
 
@@ -2920,9 +2930,7 @@ until some layer ships that file, and the health check reports its absence as a 
 
 **Scope: the mirror is a tool with no activation layer.** Where a config is documented as always
 trusted, rendered *is* running, and demanding an activation record would block a correct install
-forever. Find the gate; never assume one exists. Where a proxy reloads by itself, moving a
-live address to a backend that does not exist yet is therefore an outage from the moment it merges: start
-the backend first.
+forever. Find the gate; never assume one exists.
 
 ## An edit addressed by REGION is a claim about every line in that region
 
@@ -3428,7 +3436,7 @@ about *reachability* that the data structure itself establishes. It also reports
 relation is two **file contents**, two **hashes**, or two **timestamps**: nothing inside them says
 which supersedes which, and an mtime is a fact about a filesystem rather than about which version is
 authoritative. So a gate that blocks on drift compares content; size and time only decide whether to
-read again.
+read again, and a gate that must not miss a change reads the content every time.
 
 **So the test is not "how many things did you compare" but "what orders them".** Ancestry orders
 commits; a recorded event orders states; sequence numbers and monotonic versions order writes.
@@ -3966,9 +3974,12 @@ survived only because it printed one record per unit as it went.
 ## A step is "stopped" only when its whole process group is gone
 
 **The main process often exits on the first signal while a child works on, so the record says stopped
-and the work continues.** A supervisor that ends a step at its deadline signals the whole process group,
-then confirms that the group is gone before it reports *stopped*. A group it cannot confirm is reported
-as ORPHANED.
+and the work continues.** A supervisor starts each step in a process group of its own; otherwise the
+signal reaches the supervisor too. At the deadline it signals the whole group, then confirms that the
+group is gone before it reports *stopped*. A group it cannot confirm is reported as ORPHANED.
+
+**That check does not cover a child that moved to another group or session.** Where a step can start one,
+run it in a container or a control group, and check that instead.
 
 **Scope:** a supervisor that owns what it starts. **Where it is wrong:** a daemon that the step starts
 on purpose, or a platform that already ends the whole group.

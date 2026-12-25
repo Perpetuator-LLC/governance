@@ -417,8 +417,9 @@ the three lines answer: *what happens with my decision, and why was I needed?*
 human's verb and drops the condition that gated it (*"file it upstream"*, without *"once you have
 checked whether a newer version fixes it"*) parks work an agent could have done. Name the precondition
 and its owner, and if an agent can run it, run it first. On a re-raise, read the source, not the
-record: a record that has been re-parked twice is evidence about the record. Before a person touches a
-key, check that the identity that will act can see the resource and may act on it. **Where it is wrong:**
+record: a record that has been re-parked twice is evidence about the record. Before you ask a person to
+approve with a hardware key, check that the identity that will act can see the resource and may act on
+it. **Where it is wrong:**
 when the precondition is itself gated (a secret, production), the ask is ripe as it stands; name both
 gates.
 
@@ -1293,8 +1294,10 @@ it — never a `cat` that simply follows a compound's redirect that already clos
 ## An unattended run needs a recorded approval for each tool it calls
 
 **A permissive mode, or an "allow once" given during a test, records nothing, so the run waits for ever
-on a prompt and holds its slot.** Approve exactly the tools it uses, prove that with one unattended run,
-and make any other prompt time out loudly.
+on a prompt and holds its slot.** The person who owns the machine or the account gives the approval. An
+agent may list what is missing, but it never adds an approval itself. Approve exactly the tools the run
+uses, and for a shell the exact command, not the shell. Prove it with one unattended run, and make any
+other prompt time out loudly.
 
 **Scope:** the harness's own tool permissions. **Where it is wrong:** a credential gated on a person's
 presence. It never gets a standing approval.

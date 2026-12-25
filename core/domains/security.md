@@ -523,10 +523,13 @@ verify health). 5. **Verify end-to-end.** 6. **Then revoke** the old. 7. Scrub t
 env-var pattern in one auditable commit. 8. Document where/when/new posture. Can't do 4–6 without an
 admin token? **Stop and surface it** — never harvest an admin token from a remote `.env`.
 Steps 3–6 are what the one-command rotation below automates; run by hand, they are the ceremony.
-Where the scanner reads history, a scrub commit on top leaves the finding for good. For an unmerged
-branch with one owner, rebuild its commits on a new branch without the value, and prove that the final
-tree is otherwise the same; never force-push over the old one. Never do this on a branch others use, or
-once the commit is on the default branch.
+
+**A history scanner keeps reporting the value after step 7, because a scrub commit on top does not remove
+it from the history.** For an unmerged branch with one owner, rebuild its commits on a new branch without
+the value, and prove that the final tree is otherwise the same; never force-push over the old one. This
+only clears the scanner's report. It never replaces steps 1 to 6, and the old branch holds the value until
+it is deleted and the host has cleaned up. Never do this on a branch others use, or once the commit is on
+the default branch.
 
 ## Rotation is a routine, not a ceremony
 
@@ -795,10 +798,13 @@ encoded form. Measured: a widely deployed authorization server accepted both `%4
 credential it is, and refuses any identity other than the one the flow was started for.** Test the
 mismatch: a different provider account completes the flow, and nothing is stored.
 
-**Scope:** redirect flows that store a lasting credential against an account. On a first connection no
-identity is known yet: show the account the provider names, and store it only after the person who
-started the flow confirms it. **Where it is wrong:** a flow in which an administrator approves for others
-by design.
+**On a first connection no identity is known yet.** So the callback must arrive in the same signed-in
+browser session that started the flow; from any other session, nothing is stored. Then show the account
+the provider names, and store the credential only after that person confirms it. Test it: start the flow in
+one session, finish it in another, and require that nothing is stored.
+
+**Scope:** redirect flows that store a lasting credential against an account. **Where it is wrong:** a flow
+in which an administrator approves for others by design.
 
 ## A component that TERMINATES a protocol step inherits every check the old endpoint made on that step's inputs
 
@@ -850,12 +856,15 @@ either way.
   Outside it: a client set never to follow redirects, and a credential the protocol binds to the
   destination (mutual TLS, a request signature over the host).
 - **A command-line client given an explicit endpoint can still send a token from the shell or the home
-  directory.** Clear it first, unless that endpoint issued it.
+  directory.** Clear it first or point the client at an empty configuration, unless that endpoint issued
+  it.
 
 ## A value that reaches a command's arguments can be read as an OPTION
 
 **If the value starts with a dash, the command obeys it, and some options run another command.** Pass an
-outside value after the end-of-options marker, or refuse one that starts with a dash.
+outside value after the end-of-options marker, or refuse one that starts with a dash. Look the marker up
+for each command: it is often `--`, but in git `--` says that file paths follow, and the marker for a
+revision is `--end-of-options`.
 
 **Scope:** argument lists built from a parameter, a config value or a response. The value need not be
 secret. **Where it is wrong:** a list made only of constants, or a command with no such marker. There,

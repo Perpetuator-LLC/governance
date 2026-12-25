@@ -48,6 +48,5 @@ verify health). 5. **Verify end-to-end.** 6. **Then revoke** the old. 7. Scrub t
 env-var pattern in one auditable commit. 8. Document where/when/new posture. Can't do 4–6 without an
 admin token? **Stop and surface it** — never harvest an admin token from a remote `.env`.
 Steps 3–6 are what the one-command rotation below automates; run by hand, they are the ceremony.
-Where the scanner reads history, a scrub commit on top leaves the finding for good. […]
 
 rule: found-a-hardcoded-secret-rotation-order-matters
