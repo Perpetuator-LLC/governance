@@ -6,7 +6,8 @@ source: core/domains/technical.md
 **A double that RETURNS an error where production RAISES one — or returns a shape production never
 returns — exercises a branch production cannot reach.** The spec then proves only that the double is
 self-consistent with the assertion written beside it. The real path can be absent for the entire life
-of the test.
+of the test. A double behind a *nothing was changed* claim records or refuses every call it can receive;
+one that ignores a call it does not know lets the change pass unseen.
 
 This needs its own line rather than folding into *keep the mocks in sync*, because the ordinary
 version is found by reading and **this one actively resists being found**: the evidence you would

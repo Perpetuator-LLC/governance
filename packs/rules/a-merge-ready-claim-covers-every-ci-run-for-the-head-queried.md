@@ -27,7 +27,9 @@ to gate a head, check that the event actually started a run.
 that actually triggers the gate — a user token — or dispatch the workflow explicitly in the same
 action; and **a merge-ready claim on a head with zero runs is void**, never "green by absence". Assert
 that a run EXISTS for the exact head before assessing its conclusion; treat *no run* as a third
-state alongside passed and failed, and say which of the three you observed.
+state alongside passed and failed, and say which of the three you observed. A job that certifies other
+jobs reads their recorded results, never only the artifact they should have made; a skipped job is *no
+result*, not a pass.
 
 **A local run offered in place of a missing one runs the WORKFLOW's steps, through one entry point.**
 When a head has no run (no runner, or the run never started) and the claim offers local evidence

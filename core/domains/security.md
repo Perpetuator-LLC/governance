@@ -48,7 +48,8 @@ removed the blame lands on the detector rather than on the person who scoped it.
 render-source check written for a review-gated repository, applied to a vault whose working tree *is*
 its source of truth and which a sync timer leaves permanently ahead of its remote; it would have
 fired every session, forever. **A guard that cries wolf is on its way out even while everyone agrees
-it is right.**
+it is right.** On a false refusal, also ask whether the action then took another path, and whether that
+path is guarded.
 
 This is the third face of a failure already named twice here — a permanently-red gate trains everyone
 to ignore red, and a checker that fires is not a checker that is right. The new face: **a guard can be
@@ -407,6 +408,7 @@ never argv. A ceremony that PRINTS a secret is worse than one that asks for it.
   never a shell `pbcopy`.
 - **Blind writes MERGE, never clobber.** A store write that replaces the document drops every key
   you could not read, and you cannot read any of them — so a clobber is undetectable by the writer.
+  Stop when the run cannot tell *absent* from *could not read*.
 - **Authenticated probes emit a status code and nothing else:** `-s -o /dev/null -w '%{http_code}'`.
   A response body is where the credential comes back.
 - **"Can reader X get secret S?" is never proved with S.** A probe that reads a live secret from the
@@ -422,6 +424,9 @@ never argv. A ceremony that PRINTS a secret is worse than one that asks for it.
     a different store proves nothing about S.
   **The mirror case:** a guard that *failed* proves only that S was missing in that one run, not
   that X can never get it. Another trigger or another store may still deliver it.
+  **A health check of a helper that returns secrets** never uses the helper's fetch. It sends an
+  operation the helper does not support and requires the error reply; a bare connect passes on a hung
+  process.
 - **A formatter's or differ's DIFF output is a READ of every file it touches, ignored files
   included.** Run on a directory, a formatter walks the filesystem, not the git index, so a local
   secrets file beside the code (an ignored variables file, an env file) is formatted too, and every
@@ -465,7 +470,8 @@ runtime**, and the exposure that matters is usually created by a change that pri
 3. **A gate is not a detector.** Also schedule a **shape scan** (a secret scanner run over non-git
    directories) of every agent-readable store — run logs, agent transcripts, knowledge-base exports,
    backups — so an exposure that slips past the gate is found in a day, not by luck. A hit is a
-   disclosure: rotate, then purge.
+   disclosure: rotate, then purge. A shape scan cannot see a bare random value, such as a token in a
+   URL path, so record the route template at capture instead of the raw path.
 
 ## A human operator's live session is not an agent's to ride
 
@@ -517,6 +523,10 @@ verify health). 5. **Verify end-to-end.** 6. **Then revoke** the old. 7. Scrub t
 env-var pattern in one auditable commit. 8. Document where/when/new posture. Can't do 4–6 without an
 admin token? **Stop and surface it** — never harvest an admin token from a remote `.env`.
 Steps 3–6 are what the one-command rotation below automates; run by hand, they are the ceremony.
+Where the scanner reads history, a scrub commit on top leaves the finding for good. For an unmerged
+branch with one owner, rebuild its commits on a new branch without the value, and prove that the final
+tree is otherwise the same; never force-push over the old one. Never do this on a branch others use, or
+once the commit is on the default branch.
 
 ## Rotation is a routine, not a ceremony
 
@@ -532,6 +542,10 @@ every exposure becomes a severity debate and a backlog item.
   safe to re-run, and the value never reaches a human or an agent. It is infrastructure: when the
   topology drifts it gets fixed, not worked around, and its header names symptom → root cause →
   knobs so the next failure is diagnosable from the error text alone.
+  - While old and new overlap, select each credential by the identifier the mint returned, never by its
+    position in the provider's list, and read the state back per identifier.
+  - A signed token minted from the old credential stays valid until it expires. Check the credential
+    again on use, or state the token's lifetime as the revocation delay.
 - **An inventory, with the row written BEFORE the credential is minted: one row per CREDENTIAL**, not
   per identity (one bot holding a token in two systems is two rows). The row names where the value is
   stored (the exact path, "infrastructure state only", or "not stored"), who consumes it, the
@@ -589,6 +603,16 @@ the workload. So decide, when you park it, whether re-enabling is an operator st
 more privileged identity, and write that in the runbook. Declare the disabled state in infrastructure
 code, so an apply cannot quietly re-enable it. **Where it is wrong:** a workload that legitimately holds
 credential-write access can toggle its own key; the park buys nothing there.
+
+## A disconnect or a logout ENDS the access, refreshes in flight included
+
+**After a disconnect, a revoke or a logout, nothing falls back to an older or ambient credential, and no
+refresh in flight writes the deleted record back.** The delete takes the same lock as the refresh, or
+the write is a compare-and-set. Test it: with a refresh running, disconnect, then require the next call
+to be refused.
+
+**Scope:** someone asked for the access to stop. **Where it is wrong:** a rotation, where the old
+credential stays valid until the new one is proven.
 
 ## What NEVER leaves the machine
 
@@ -765,6 +789,17 @@ encoded form. Measured: a widely deployed authorization server accepted both `%4
 - **Mirror:** a pattern that is too narrow (an exact port, for an app that picks an ephemeral one) fails
   at sign-in, loudly. Only the too-wide pattern fails silently, and that is the one this rule prevents.
 
+## A signed state proves where the flow STARTED, not who pressed Approve
+
+**Before it stores a credential from an authorization callback, the callback asks the provider whose
+credential it is, and refuses any identity other than the one the flow was started for.** Test the
+mismatch: a different provider account completes the flow, and nothing is stored.
+
+**Scope:** redirect flows that store a lasting credential against an account. On a first connection no
+identity is known yet: show the account the provider names, and store it only after the person who
+started the flow confirms it. **Where it is wrong:** a flow in which an administrator approves for others
+by design.
+
 ## A component that TERMINATES a protocol step inherits every check the old endpoint made on that step's inputs
 
 **When a change puts a new component at the end of a protocol step that another component used to
@@ -814,6 +849,17 @@ either way.
   that follows redirects. A 307 or 308 re-sends the body too, so a credential in a POST body is covered.
   Outside it: a client set never to follow redirects, and a credential the protocol binds to the
   destination (mutual TLS, a request signature over the host).
+- **A command-line client given an explicit endpoint can still send a token from the shell or the home
+  directory.** Clear it first, unless that endpoint issued it.
+
+## A value that reaches a command's arguments can be read as an OPTION
+
+**If the value starts with a dash, the command obeys it, and some options run another command.** Pass an
+outside value after the end-of-options marker, or refuse one that starts with a dash.
+
+**Scope:** argument lists built from a parameter, a config value or a response. The value need not be
+secret. **Where it is wrong:** a list made only of constants, or a command with no such marker. There,
+validation is the only control.
 
 ## A change that looks suspect STOPS the work and goes to the human, with the evidence
 
@@ -932,7 +978,8 @@ responsible for remediating what they find. Their job ends at:
    finding costs more than it's worth.
 2. **Triage** — separate real from noise, and rate by **actual exploitability, not theoretical
    severity**. A dev-only CVE that never enters the bundle is not a P1 because the scanner said
-   "moderate".
+   "moderate". If a fresh build of the deployed commit scans clean, the finding is the image's age, and
+   the fix is a rebuild and a redeploy, not a code change. This does not apply to a fully pinned build.
 3. **Ticket** — file it in the owning repo with a priority label, self-contained enough to act on
    without the audit session.
 4. **Hand off** — tell the repo's worker thread the tickets exist and in what order.
@@ -998,7 +1045,8 @@ design, so running infrastructure tests there is the rule being *followed*, not 
 rule to "never on a host" without the word *disposable* would wrongly forbid the one place these
 tests are supposed to run. The exception inside the exception: a runner that is host-root on a shared
 production box is not disposable either, and the same test there mutates the shared box exactly as it
-would on a workstation.
+would on a workstation. Where outsiders can propose changes, CI runs the proposer's code, so the runner
+is disposable and has no production neighbour, or CI does not run there.
 
 ## A ceiling is only as good as its WIDEST path — and the widest one carries METADATA
 
@@ -1030,7 +1078,9 @@ Three properties, all load-bearing:
 - **Test the converse, or the fix is silently lossy.** A genuine tool name must still report
   unchanged; that is what makes it a ceiling rather than over-redaction.
 - **Enumerate every path out, including the failure and cap-exceeded paths.** The question is not
-  *"is the answer capped?"* but *"what can a malformed or creative return still push through?"*
+  *"is the answer capped?"* but *"what can a malformed or creative return still push through?"* Before
+  you claim that a path is safe from automatic writes, list every writer the same way, and name those
+  the protection does not cover.
 
 ⚠️ **Scope note, deliberately stated: one fixed instance does not make the sibling surfaces clean.**
 In the same system, a sibling answer path over private message bodies had **no ceiling at all**, and a
@@ -1067,6 +1117,16 @@ covers what you chose.
 - **Connect sandbox first**, and treat the live-mode connection as a separate grant with its own
   review; revoking one environment's session leaves the other untouched.
 - Record the connection in the resource registry with **how to revoke it**, before connecting.
+
+## The live-or-test check runs before the first call that changes anything
+
+**On a path that can act on a real or a test counterpart, the check of which one it is comes before the
+first call that creates, charges or changes something.** Placed later it is correct and useless: the
+first real object already exists. Test it: drive the path with a live-mode fixture and require zero
+changing calls.
+
+**Scope:** money, accounts at a third party, messages, deletion, provisioning. **Where it needs
+adjusting:** only the counterpart knows the mode. Then the first call is a read.
 
 ## A control is not designed until you have asked what its DEPLOYMENT exposes
 
@@ -1133,6 +1193,15 @@ mattered.** Rules:
   **assert the effective value before the first request and refuse on mismatch** — fail closed, and
   say which layer supplied it.
 
+## A guard over code or command text reports every use, then subtracts the forms proven safe
+
+**A list of dangerous forms misses the ones its author did not picture.** First normalise the text as its
+target will: letter case, quotes and escapes, options between a tool and its subcommand. Each form is a
+test row, known gaps included. The guard stands beside an operating-system denial, never instead of one.
+
+**Scope:** guards where a miss grants access. **Where it is wrong:** a style rule about one form, and a
+guard that ALLOWS on a match, which folding case would widen.
+
 ## A gate keyed on a NAMED object refuses to build when that object does not exist
 
 **Applies when** an access rule refers to something by name — a role, group, scope, tag, address
@@ -1185,8 +1254,10 @@ the gate green while the thing it guards is unguarded:
 **The rule:** the gate states its maximum horizon itself, and reports an unevaluable finding as a
 third outcome beside pass and fail. Each fail-open gets a test that constructs the bad input and
 expects a refusal, with the expected refusal derived from the input, never read back from the
-gate's own output. **Scope:** leg 1 applies to a gate with an operator-supplied waiver list; a gate
-with no exception mechanism has no expiry to bound. Leg 2 applies to any gate that evaluates findings
+gate's own output. A guard that cannot establish its own precondition refuses and names it. Only a
+guard for correctness, never one for safety or secrets, may allow instead, and then it prints *not
+checking* with the reason. **Scope:** leg 1 applies to a gate with an operator-supplied waiver list; a
+gate with no exception mechanism has no expiry to bound. Leg 2 applies to any gate that evaluates findings
 from a source that may omit fields, with or without waivers: a scanner with no waiver list that keys
 on an advisory URL fails open the same way. **Where it is wrong:** a field optional *in the domain*, or a permanent exemption declared as permanent, with a
 reason, and reviewed as such; the defect is absent silently equalling pass, and permanence smuggled

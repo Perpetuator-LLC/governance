@@ -12,7 +12,9 @@ that one observation. It was a flake.
 Two shapes produce flakes that read as real failures (or real passes). Audit a suite for both:
 - **A fixed sleep standing in for "the subprocess is ready".** It holds on an idle machine and fails
   exactly when the machine is busy. Wait on the artifact itself (a file, a port, a log line) with a
-  named timeout that says what it waited for.
+  named timeout that says what it waited for. A fixed time limit in a performance test measures the
+  machine in the same way: assert a growth ratio or a count of operations, unless the time itself is
+  the promise and the hardware is fixed.
 - **A negative assertion with no positive control.** *"X must not appear"* is satisfied by an
   instrument that never ran; an empty log passes it. Pair every negative with a marker proving the
   instrument ran and reached the point where X would have appeared.
@@ -25,6 +27,7 @@ unreproduced flake speculatively:** record it with its output and move on until 
 more scrutiny, not less.** Before reporting that something is broken, compare the newest failure with
 the fix and with one full probe cycle: a backlog of old failures is history, not the current state.
 Measure the damage per affected party rather than assuming the worst for all of them, and on a
-surface several writers share, rule out another writer before blaming your own change. **Where it is
-wrong:** a suspected security exposure is contained first and measured after; and on a surface with
-one writer, looking for another wastes the time.
+surface several writers share, rule out another writer before blaming your own change. *"It was already
+broken"* is proven only on the default branch at a named commit, not on an earlier commit of the same
+branch. **Where it is wrong:** a suspected security exposure is contained first and measured after; and
+on a surface with one writer, looking for another wastes the time.

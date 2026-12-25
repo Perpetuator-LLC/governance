@@ -31,7 +31,9 @@ Three properties, all load-bearing:
 - **Test the converse, or the fix is silently lossy.** A genuine tool name must still report
   unchanged; that is what makes it a ceiling rather than over-redaction.
 - **Enumerate every path out, including the failure and cap-exceeded paths.** The question is not
-  *"is the answer capped?"* but *"what can a malformed or creative return still push through?"*
+  *"is the answer capped?"* but *"what can a malformed or creative return still push through?"* Before
+  you claim that a path is safe from automatic writes, list every writer the same way, and name those
+  the protection does not cover.
 
 ⚠️ **Scope note, deliberately stated: one fixed instance does not make the sibling surfaces clean.**
 In the same system, a sibling answer path over private message bodies had **no ceiling at all**, and a

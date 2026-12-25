@@ -30,6 +30,7 @@ never argv. A ceremony that PRINTS a secret is worse than one that asks for it.
   never a shell `pbcopy`.
 - **Blind writes MERGE, never clobber.** A store write that replaces the document drops every key
   you could not read, and you cannot read any of them — so a clobber is undetectable by the writer.
+  Stop when the run cannot tell *absent* from *could not read*.
 - **Authenticated probes emit a status code and nothing else:** `-s -o /dev/null -w '%{http_code}'`.
   A response body is where the credential comes back.
 - **"Can reader X get secret S?" is never proved with S.** A probe that reads a live secret from the
@@ -45,6 +46,9 @@ never argv. A ceremony that PRINTS a secret is worse than one that asks for it.
     a different store proves nothing about S.
   **The mirror case:** a guard that *failed* proves only that S was missing in that one run, not
   that X can never get it. Another trigger or another store may still deliver it.
+  **A health check of a helper that returns secrets** never uses the helper's fetch. It sends an
+  operation the helper does not support and requires the error reply; a bare connect passes on a hung
+  process.
 - **A formatter's or differ's DIFF output is a READ of every file it touches, ignored files
   included.** Run on a directory, a formatter walks the filesystem, not the git index, so a local
   secrets file beside the code (an ignored variables file, an env file) is formatted too, and every
@@ -88,4 +92,5 @@ runtime**, and the exposure that matters is usually created by a change that pri
 3. **A gate is not a detector.** Also schedule a **shape scan** (a secret scanner run over non-git
    directories) of every agent-readable store — run logs, agent transcripts, knowledge-base exports,
    backups — so an exposure that slips past the gate is found in a day, not by luck. A hit is a
-   disclosure: rotate, then purge.
+   disclosure: rotate, then purge. A shape scan cannot see a bare random value, such as a token in a
+   URL path, so record the route template at capture instead of the raw path.

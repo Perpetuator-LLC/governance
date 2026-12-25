@@ -12,7 +12,8 @@ responsible for remediating what they find. Their job ends at:
    finding costs more than it's worth.
 2. **Triage** — separate real from noise, and rate by **actual exploitability, not theoretical
    severity**. A dev-only CVE that never enters the bundle is not a P1 because the scanner said
-   "moderate".
+   "moderate". If a fresh build of the deployed commit scans clean, the finding is the image's age, and
+   the fix is a rebuild and a redeploy, not a code change. This does not apply to a fully pinned build.
 3. **Ticket** — file it in the owning repo with a priority label, self-contained enough to act on
    without the audit session.
 4. **Hand off** — tell the repo's worker thread the tickets exist and in what order.

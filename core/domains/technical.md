@@ -189,6 +189,9 @@ this*. Read the refusal as a routing signal before you report it upward as a blo
 **Litmus:** if the recipe contains inline SQL or a `python -c` against a prod service, stop and write
 the command/script instead. Verification counts as interaction — "check how many rows are expired" is
 a management command, not a paste-block of SQL. Ad-hoc commands are for read-only diagnosis only.
+**A shared, long-lived environment is applied from the merged default branch, not from the branch under
+review:** the next apply from another branch would undo the unmerged change. This does not bind a plan,
+or an environment made to be thrown away.
 
 ## A done-when names the COMMITTED SURFACE that takes its receipt
 
@@ -524,7 +527,9 @@ failure to learn from. Check the history before inheriting the conclusion.
 that collects unknown arguments and drops them accepts any filter and returns the whole collection,
 which the caller reads as the filtered answer. Before trusting a filter argument, prove it
 discriminates: pass a value that must return zero, and require zero. (Comparing counts with and
-without it fails on data where the filter legitimately matches everything.)
+without it fails on data where the filter legitimately matches everything.) The same holds for an
+option that asks for complete or uncached data: a caller whose decision depends on completeness
+confirms that it got it. An ordinary read needs no such check.
 
 **The other direction: a pattern that decides what to HIDE fails silently.** An over-broad query hands
 back extra rows and the reader sees them; an over-broad exclusion removes rows, and what remains looks
@@ -578,7 +583,8 @@ satisfied from more than one source, exactly one function answers it, and every 
 function.** Adding a source means adding it *inside* that function, and shipping a test that fails
 when any caller reads a source directly. The guard is on the **call shape**, not the import: a caller
 that imports the helper and then reads a balance itself passes every "does it use the helper?" grep
-while bypassing it — calling a shared helper is not using it.
+while bypassing it — calling a shared helper is not using it. The scan fails on a call shape it does not
+recognise, instead of skipping it, and it ships one known-bad example for each shape it knows.
 
 **A feature that adds a source without the choke point is not done.** Its done-when names the
 choke-point function and the bypass test **by name**, and its walk exercises the **consuming** path
@@ -665,7 +671,9 @@ Three things make the fix stick:
   rest. Gating one control and stopping is how the same defect is filed twice.
 - **Mutation-check the gate.** A suite that goes green *before* the gate is added proves nothing
   about it — it never rendered the control. Remove the guard, watch the new test fail, restore it.
-  Without that step "tests pass" is compatible with the gate not existing.
+  Without that step "tests pass" is compatible with the gate not existing. When the defect was at a
+  call site, the test drives that call site, and putting the old expression back must turn it red; a
+  test of the helper alone stays green.
 
   **The restore has to survive the driver dying.** A script that edits the source in place and then
   crashes, times out or is killed between "write the mutant" and "restore" leaves the mutant in the
@@ -682,9 +690,10 @@ Three things make the fix stick:
   reports "the suite caught the mutant" when most of the suite never saw it. Report each test as
   KILLED, SURVIVED or NOT RUN; every test the crash prevented is NOT RUN, and a gate with any NOT
   RUN fails rather than passes. NOT RUN means stopped by the crash, not a platform skip or an
-  expected-failure mark, which read the same on the unmutated run. A hang counts as a kill only for
-  the one test whose own assertion bounds the time, and only when the unmutated code passes that
-  test inside the same bound; the rest of the suite must still run against the mutant. The usual
+  expected-failure mark, which read the same on the unmutated run. A mutant that does not compile is
+  NOT RUN as well, for every test: the build refused it and no test saw it. A hang counts as a kill
+  only for the one test whose own assertion bounds the time, and only when the unmutated code passes
+  that test inside the same bound; the rest of the suite must still run against the mutant. The usual
   fix is a bounded client or deadline in the test harness, so an unanswered call fails one test
   instead of hanging the run, plus a gate that fails by name on a panic or timeout the UNMUTATED
   run does not also produce. A test that expects one (a death test, an expected-panic test, a
@@ -722,7 +731,9 @@ The shape, which recurs wherever a cleanup matches on a naming convention:
 **So the preview must be computed from the delete, not from the filter.** Ask
 the database what a deletion would remove — most ORMs can collect exactly this —
 or enumerate the cascading relations explicitly and count them. A preview that
-re-implements the filter is testing the filter against itself.
+re-implements the filter is testing the filter against itself. The list of people
+to tell comes from the same change set, not from a *published* or *active* flag;
+compare the two counts. A flag that marks a record as deleted may still exclude it.
 
 Two corollaries:
 
@@ -951,6 +962,8 @@ four kinds of entry and no others:
 - `<root>/worktrees/<repo>-<branch>`: the only place for a second checkout of any repository. No
   other directory holds linked worktrees, **including one inside a clone** (`<repo>/.worktrees/`):
   a scan of the top level cannot see it, so it is checked by asking each clone for its worktrees.
+  A detector or an index that walks a tree skips second checkouts and prints how many it skipped, or it
+  counts each file once per copy; a tool whose subject is the copies reads them all.
   **Scope:** a coding harness that creates and removes worktrees in its own directory owns their
   lifecycle; they are listed, not counted, and a leftover is that harness's cleanup to run.
 - `<root>/_ref/<name>`: third-party clones you only read. A fork you commit to and propose from is a
@@ -1078,6 +1091,15 @@ it.
   OS-package upgrade on a host that runs its own infrastructure services. An immutable rebuild with
   its artifacts baked in is outside it.
 
+## A deploy narrowed to one service leaves its siblings on the old shared config
+
+**It updates the shared file and restarts only the service it names, so the siblings keep running the
+old config, with no error.** When the change touches the shared part, apply it to every reader, or list
+the ones still to do.
+
+**Scope:** a config that several services share and read only at start. **Where it is wrong:** a change
+confined to the named service. Widening that deploy restarts healthy services for nothing.
+
 ## A deployable repo stands alone — the stack-repo properties
 
 A repository that something deploys from carries everything needed to deploy it, gate it and find it
@@ -1092,7 +1114,9 @@ overwriting anything.
    silent deploy stop.
 2. **The secret-scan gate proves its rules fire**: a positive fixture caught by a named rule id, and a
    negative fixture of env and template shapes (empty values, `${VAR}` placeholders) that nothing
-   catches. A clean scan alone cannot tell "no secrets" from "rules that match nothing".
+   catches. A clean scan alone cannot tell "no secrets" from "rules that match nothing". Exclude the
+   scanner's own fixtures by a narrow, named path, and test that a real positive outside that path is
+   still caught.
 3. **The README has a `Contracts` section**, one line per cross-repo runtime edge: external networks
    joined (and their owner), hostnames resolved that another repo's containers own, ports exposed to
    others, secret-store path *prefixes* read — names only. Splitting repositories does not split the
@@ -1172,6 +1196,10 @@ lifetime, and a hand-set 30-day renewal period on the same object survived its r
   happens on its own and the danger flips: the write deletes fields another owner set, so read or
   compare before writing there. A field the server adds in a later version is owned once the recipe
   depends on its default, so check the read-back for fields you did not know about.
+- **Before a replace, prove that the read was complete:** one page is not the set. The check afterwards
+  names a member that must survive, because a read-back has the same page limit. A one-field update
+  that falls back to a whole-record write on any error is such a replace too: let it fail, or compare
+  the version it read.
 
 ## The promotion gate is a walked STAGE, and a deploy is fully automated
 
@@ -1284,6 +1312,15 @@ edge or load balancer with a fixed timeout.
   the service that serves it (*A done-when names the COMMITTED SURFACE*). A target with no version
   endpoint cannot be observed, and adding one is part of the pipeline, not a follow-up.
 
+## A failed call proves that nothing happened only when the server REFUSED it
+
+**After a timeout, a dropped connection or a 5xx, a call that changes something *may have happened*,**
+and so may a send whose confirmation failed. Only an explicit refusal means it did not. Report which of
+the two it was, and re-read the target before a retry, because a retry repeats the effect.
+
+**Scope:** calls with an outside effect: send, pay, merge, provision. **Where it is wrong:** an endpoint
+that honours an idempotency key. There a retry with the same key is safe.
+
 ## A "done" marker is written when the thing is up, and cleared when an attempt begins
 
 **A marker that records "this step succeeded" is read later as a fact, so when it is written and when
@@ -1296,7 +1333,8 @@ it is cleared decide what it can mean.** Two halves, each a measured failure:
   the catch-up timer's cadence, for about six days; it was found by its consequences, not by an
   alarm. **A catch-up that finds the target serving the target version with a receipt failing
   reports which receipt failed, and stops.** Re-applying is the answer to drift, never to a failing
-  receipt.
+  receipt. An artifact created early in the run (a row, an owner record) is not this marker, because a
+  run that dies halfway leaves it behind; write a separate marker once the thing is up.
 - **Clear it when an attempt that changes the thing begins.** A marker written only on success and
   tested only for existence cannot tell *"it succeeded"* from *"it succeeded once, and the retry
   failed"*: the old marker survives the failed attempt, and the next gate reads it as a pass, failing
@@ -1397,7 +1435,9 @@ to gate a head, check that the event actually started a run.
 that actually triggers the gate — a user token — or dispatch the workflow explicitly in the same
 action; and **a merge-ready claim on a head with zero runs is void**, never "green by absence". Assert
 that a run EXISTS for the exact head before assessing its conclusion; treat *no run* as a third
-state alongside passed and failed, and say which of the three you observed.
+state alongside passed and failed, and say which of the three you observed. A job that certifies other
+jobs reads their recorded results, never only the artifact they should have made; a skipped job is *no
+result*, not a pass.
 
 **A local run offered in place of a missing one runs the WORKFLOW's steps, through one entry point.**
 When a head has no run (no runner, or the run never started) and the claim offers local evidence
@@ -1547,7 +1587,16 @@ that smaller than the job's roster.**
   the change, or set `force_handlers`. **The mirror:** content delivered through a bind mount changes
   nothing that `compose up -d` acts on (same container), so the handler's recreate is the only
   restart, and the check must follow it. **Scope:** any play whose verification shares a play with a
-  notify.
+  notify. A role included twice registers one handler, which runs once with the last include's
+  variables, so put the consumer in the handler's name.
+- **A check whose own tool is missing fails.** In a run that gates a merge, a check step first proves
+  that its tool is present. A step that skips itself without the tool shows green for work nobody did.
+- **A suite's totals do not prove that a named test ran.** A condition that names one test is met by a
+  step that runs that test alone and requires exactly one pass (or its known number of cases) and no
+  skip.
+- **A job marked *allowed to fail* hides a real regression inside it.** Mark the single unstable tests
+  instead, so the rest of the job still blocks. **Scope:** a job that is meant to gate; a purely
+  advisory one may stay as it is.
 
 ## To see what a merge brings, use THREE-dot or test-merge it — two-dot answers a different question
 
@@ -1849,7 +1898,8 @@ thing in the directory (generated credentials, local state), and every check tha
 is blind to it. Measured: a worktree removed as "released" left a running container stack whose
 credentials had lived in an ignored file there. The stack's own stop command no longer worked, and its
 data volume was orphaned with a password that matched nothing on disk. **The mirror:** a job scheduled
-to start there later passes a live-process check, so look at the schedulers too.
+to start there later passes a live-process check, so look at the schedulers too. Removal also deletes
+that worktree's own HEAD reflog, so record the commit of a detached HEAD first.
 
 **Changing the tree under a running suite is the quieter form.** A test run reads files as it reaches
 them, so a merge, checkout, reset or timed pull into its worktree mid-run yields a verdict about no
@@ -1930,6 +1980,15 @@ a public pull request, caught only by a diff before posting.
 - **Scope:** agents sharing one scratch directory. Isolated worktrees and a single agent are outside
   it, and a deliberate hand-off path is fine when both briefs name it.
 
+## A payload that must arrive unchanged is handed on by REFERENCE, never retyped
+
+**An agent that retypes a payload can alter one number, and the copy still passes its schema check and
+is read as the source's own value.** So hand on a path or an id. Where no reference exists, build one
+first, or say that the payload cannot be moved safely.
+
+**Scope:** exports, signed files, manifests, quoted records. **Where it is wrong:** when the request is
+to read, summarise or translate. There a bare path is not an answer.
+
 ## Agent attribution lives in the BODY — the author field is one shared identity
 
 **Write side.** Every agent-authored commit, PR body, review and forge comment carries its own
@@ -1979,6 +2038,8 @@ independently, and the window between "the BE PR merged" and "the BE is live" is
 dependent deploy breaks. A human reading two green PRs cannot see that window; a machine checking
 the live endpoint can. Measured: an FE change was written against a new field while introspection
 showed the deployed schema had it on **neither mutation nor type** — the gate caught it before merge.
+Where a client reads a default version at run time and updates itself from the main branch, the merge
+*is* the deploy, so gate the version bump on the artifact being retrievable from the registry.
 
 **Environment pairing is part of the rule, not a footnote.** Stage FE asserts against **stage** BE;
 prod FE against **prod** BE. A gate pointed at the wrong environment is worse than none: it passes
@@ -2036,7 +2097,8 @@ value is substantive before writing, and fails when it is not.** "The call retur
 validation. A generated summary, rendered file or transformed record that comes back empty, once
 written, looks downstream exactly like a correct one. Worse, the write often consumes the marker that
 said *this still needs doing*, so a search for the marker reports the item done: **the write destroys
-the evidence that the write was needed.** **Scope:** steps that persist a value they did not compute
+the evidence that the write was needed.** For text from a model, also check the provider's completion
+reason, because truncated text is not empty. **Scope:** steps that persist a value they did not compute
 deterministically, above all where a placeholder or pending marker is replaced by the write.
 **Where it is wrong:** a writer whose correct output can be empty (a diff with no changes, a log of a
 quiet interval, a report with no findings). There, tell an empty result from a failure by a
@@ -2049,7 +2111,8 @@ turns a correct quiet result into a manufactured error.
 completes it, including "nothing to do".** A marker written only when there was work leaves an idle
 period unmarked, and the next invocation in the same period runs the work again, the double send
 or double charge the marker exists to prevent. Write the marker on the no-op path, and test the
-second invocation in the same period on both paths.
+second invocation in the same period on both paths. The key is as fine as the claim: a result claimed
+per pass needs a key per pass, or the second pass reads the first one's result.
 
 **A dry run must not produce the real run's side effects:** no messages sent, no markers written, no
 external state touched. A rehearsal that emits the real effect is the thing it was rehearsing, and
@@ -2077,7 +2140,8 @@ the effects behind one switch, and assert in a test that a dry run leaves every 
 **A double that RETURNS an error where production RAISES one — or returns a shape production never
 returns — exercises a branch production cannot reach.** The spec then proves only that the double is
 self-consistent with the assertion written beside it. The real path can be absent for the entire life
-of the test.
+of the test. A double behind a *nothing was changed* claim records or refuses every call it can receive;
+one that ignores a call it does not know lets the change pass unseen.
 
 This needs its own line rather than folding into *keep the mocks in sync*, because the ordinary
 version is found by reading and **this one actively resists being found**: the evidence you would
@@ -2160,7 +2224,9 @@ ever sends the inputs it sends.** A double whose matching logic has drifted wide
 an exact key was intended, a type coercion that accepts a near-miss — passes every existing assertion,
 because none of them was ever going to send the input that would expose the drift. The suite proves
 the product behaves correctly against the double; it proves nothing about whether the double still
-behaves like the thing it replaced.
+behaves like the thing it replaced. A filter, an order or a limit that lives in the replaced
+collaborator never runs at all, so one that matches nothing passes. Run it once against the real
+collaborator, unless the test is only about how the caller handles the answer.
 
 **So: mutation-test the DOUBLE, not only the product.** Change the double's own matching pattern and
 require a test to go red. A double is a second implementation of "how the real collaborator decides
@@ -2177,6 +2243,16 @@ in-memory adapter) whose matching logic is part of the test fixture rather than 
 **Where it is wrong:** a double generated from a captured real response, whose matcher is the recorded
 request, is not helped by hand-mutating it — that tests the recorder, not the suite. There the control
 belongs on the capture step: re-capture and require a diff against the previous recording.
+
+## A stub found by NAME proves only what the test's own shell finds
+
+**A version-manager shim can put the real tool first for a child process, and the stub is never used.**
+Ask a child of the same kind what it resolves, or pass the stub by absolute path; otherwise report NOT
+CHECKED. A stub that delegates calls the real tool by absolute path, never by its own name, or it
+starts itself again until the host is full.
+
+**Scope:** stubs placed on the search path. **Where it is wrong:** a command that the test's own shell
+calls directly.
 
 ## A fixture built from a permission check depends on WHO RUNS IT
 
@@ -2237,7 +2313,9 @@ that one observation. It was a flake.
 Two shapes produce flakes that read as real failures (or real passes). Audit a suite for both:
 - **A fixed sleep standing in for "the subprocess is ready".** It holds on an idle machine and fails
   exactly when the machine is busy. Wait on the artifact itself (a file, a port, a log line) with a
-  named timeout that says what it waited for.
+  named timeout that says what it waited for. A fixed time limit in a performance test measures the
+  machine in the same way: assert a growth ratio or a count of operations, unless the time itself is
+  the promise and the hardware is fixed.
 - **A negative assertion with no positive control.** *"X must not appear"* is satisfied by an
   instrument that never ran; an empty log passes it. Pair every negative with a marker proving the
   instrument ran and reached the point where X would have appeared.
@@ -2250,9 +2328,10 @@ unreproduced flake speculatively:** record it with its output and move on until 
 more scrutiny, not less.** Before reporting that something is broken, compare the newest failure with
 the fix and with one full probe cycle: a backlog of old failures is history, not the current state.
 Measure the damage per affected party rather than assuming the worst for all of them, and on a
-surface several writers share, rule out another writer before blaming your own change. **Where it is
-wrong:** a suspected security exposure is contained first and measured after; and on a surface with
-one writer, looking for another wastes the time.
+surface several writers share, rule out another writer before blaming your own change. *"It was already
+broken"* is proven only on the default branch at a named commit, not on an earlier commit of the same
+branch. **Where it is wrong:** a suspected security exposure is contained first and measured after; and
+on a surface with one writer, looking for another wastes the time.
 
 ## REACHABILITY IS A LADDER — each rung proves only its own layer
 
@@ -2274,7 +2353,8 @@ Climb the rungs explicitly, and name the one you actually tested:
 ⚠️ **REFUSED and TIMED OUT are different evidence, and the difference is diagnostic.** *Connection
 refused* means the packet arrived and nothing was listening — the host is reachable and the service
 is down. *Timed out* means it was filtered or the host is gone. Reading one as the other sends the
-investigation to the wrong layer on its first move.
+investigation to the wrong layer on its first move. A failure reported as *unreachable* records the
+address it resolved to and the underlying error, or a wrong alias reads as a host that is down.
 
 **The top rung is the only one that answers the question you asked.** A 200 on a status page does not
 prove a forge can serve a push; a healthy TCP connect does not prove a database is accepting writes.
@@ -2313,7 +2393,9 @@ careful reading of a truthful answer to the wrong question produces confidence, 
 **A new gate owes TWO demonstrations before anyone acts on its output:** one **known-GOOD** artifact
 it **PASSES**, beside one **known-BAD** artifact it **FAILS**. One without the other is half a
 calibration — the known-bad alone proves it can fire, which is exactly the evidence a
-fires-on-everything checker also produces.
+fires-on-everything checker also produces. When a matcher is narrowed, each shape it must still catch
+gets its own positive test: an *at least N* check beside it notices what left the old set, never a new
+shape that it misses.
 
 ⚠️ **And when a probe is run across a SET to compare its members, the evidence is the
 DIFFERENTIATION — not the values.** A broken probe returns the same thing for every input, which is
@@ -2368,12 +2450,15 @@ thing, not whether the thing was true.
 store, the ref from the forge — and assert against *that*. Both rules reduce to one habit: the thing
 that confirms must be **independent of the thing that acted**, or it is a rehearsal of your own
 intent. Same family as a health field authored by the subject it reports on, and as a test double
-that never reaches the real path (above).
+that never reaches the real path (above). A check that asks whether a value was OBSERVED reads tool
+results and the person's messages only, never the agent's own text or the call it is about to make.
 
 **A probe has three outcomes, not two: *found*, *not found*, and *could not tell*.** The third never
 folds into either of the others. Re-prove the control whenever the probe is edited or the mode it runs
 in changes, because a control that passed before the edit says nothing about the code after it. A
 stored status field is an observation with a timestamp, not a live fact: read it as *"true as of"*.
+A gate of the form *proceed when the count is zero* needs a measured zero, so an unknown count blocks
+it. The reverse holds for a step that cuts access off: an unknown count must not delay it.
 
 **Corroboration reads different attributes, or it is the same probe run twice.** Two checks that read
 the same fields through different tools are one check. Ask the system that owns the mapping, not a
@@ -2385,13 +2470,17 @@ the system that consumes it. **Where it is wrong:** when the owning system is it
 
 - **A gate that "the read succeeded" passes on an empty result.** Reading from an archived, empty or
   wrong target often returns success with no rows, so a gate meant to prove *"we can see the data"*
-  requires a row it knows should be there. **Where it is wrong:** a pure credential check, where an
+  requires a row it knows should be there. Pin the output format on the command line too, because an
+  inherited variable can switch it and the parser then finds nothing. A measurement of time or
+  behaviour asserts which page was served, because an error page gives stable, plausible numbers.
+  **Where it is wrong:** a pure credential check, where an
   empty success is the right pass; call it an auth check, and never let it stand in for a delivery
   check.
 - **Before reading a zero as clean, confirm the feature that produces it is switched on.** A disabled
   feature (an issue tracker turned off, a scanner not enabled) reports zero in the same field as a
   clean result. Show *disabled* as its own state. It earns its cost in sweeps across systems you do not
-  individually know.
+  individually know. A zero from a sampled or windowed source covers only what that source could have
+  seen: a state shorter than the sample interval, or older than the default window, reads as *never*.
 - **A read-back after a write to an eventually consistent service retries within a stated budget,**
   and its failure message names the budget (*"after 30 s"*), so a slow write can be told from a failed
   one. **Where it is wrong:** never retry a check for something that should already exist before the
@@ -2399,11 +2488,15 @@ the system that consumes it. **Where it is wrong:** when the owning system is it
 - **A detector reports three numbers: checked, findings, and unreadable.** An input it could not parse
   is neither a finding nor a pass; the detector never reached it. Folding it into the findings
   inflates a number people chase and hides that every check parsing the same way is blind there too.
+  It also names the fields it read in full and those it only sampled. It walks on past an unreadable
+  subject that it discovered, but a declared subject that is missing is a failure.
   **Where it is wrong:** a format validator, where unparseable input *is* the finding.
 - **A tool's own label on a value it converted is not evidence the conversion is right.** A time zone,
   unit, currency or scale printed by the code that did the conversion comes from the same path, so it
   cannot corroborate it. Check the value against a source that did not convert it; the tell is usually
-  one step of arithmetic against the input. **Where it is wrong:** a label echoed by an independent
+  one step of arithmetic against the input. A model that extracts text can invent a zone marker, and a
+  date without a time arrives as midnight: keep a zone only when the source text states one, and carry a
+  *time was given* flag. **Where it is wrong:** a label echoed by an independent
   source is evidence; and an unlabelled value is not safer, it only moves the assumption to the reader.
 
 ## A mapping across a boundary is added in BOTH directions, or the reverse is ruled out in writing
@@ -2620,7 +2713,9 @@ accident — so the defect cannot appear in them. Two properties that do it:
   holding a near-miss returns **3**. Taking the first result hides it either way. ⚠️ **The shipped
   failure is silent and plausible** — the caller gets a neighbouring record rather than an error or
   an empty result, so nobody reports it as a bug. Whenever a test asserts uniqueness, exactness or
-  "resolves to one", the fixture must contain the thing that would break it.
+  "resolves to one", the fixture must contain the thing that would break it. A key joined from
+  free-text fields escapes its separator, or hashes a canonical form, and its test is a constructed
+  pair that would collide.
 - **Window-missing, and probably the commonest of these.** The fixture sets up the right
   condition but applies it *outside the interval where the code is vulnerable* — before the operation
   starts, or after it finishes. Nothing is wrong with the input; the timing of the perturbation means
@@ -2698,7 +2793,8 @@ the line executes.
 
 **So the remedy is not a better linter.** Both static instruments certify the line clean; only
 running it produces the defect. **The acceptance step is an assertion that the value actually
-renders**, not a gate that the file parses.
+renders**, not a gate that the file parses. A pattern inside a templated file passes through the
+template engine first, so test it in the rendered file, never in the template.
 
 **Why this earns a rule rather than a note.** It manufactures a *true* statement that is load-bearing
 and useless: *"we lint our shell scripts"* becomes accurate the day `bash -n` enters CI, the gate
@@ -2781,6 +2877,10 @@ Neither branch of the `if` runs, so a probe reports neither its positive nor its
 reports an error that reads like a typo. **Use POSIX `=` inside `[ ]`, or `[[ ]]`, and quote any
 argument that starts with `=`.** A separator line of `=` signs is the other way to hit it.
 
+**A fourth: zsh ties the variable `path` to the command search path**, and `fpath`, `cdpath` and
+`manpath` to theirs. Used as a loop or `read` variable, `path` overwrites the search path, and the next
+command is not found; bash is not affected. Choose another name. Setting one on purpose is correct.
+
 **…and a command NAME may not be the binary.** An agent's tool shell can define common commands as
 **functions or aliases** (measured: one coding-agent harness wraps `grep` around a bundled search tool
 via its shell snapshot). The wrapper matches the binary on the common path and differs on a rarer flag
@@ -2792,7 +2892,10 @@ fire looks exactly like one that has not fired yet.
 So in a detector or watcher typed into the tool shell, **call the binary** (`command grep`, or a
 script with a shebang, which starts a fresh interpreter without the wrappers), and **prove the
 condition TRUE on a known positive before arming it.** The positive control is what separates
-"nothing happened" from "the check cannot see it happen".
+"nothing happened" from "the check cannot see it happen". Before arming a watch on a *change*, poll
+once: if the change has already happened, act on it. A watch on a level (disk low, queue not empty)
+needs no such poll. A wait with a deadline reports which exit it took, and the condition is read again
+before anyone acts on it.
 
 ### A config the tool PARSES is not a config it RUNS
 
@@ -2812,11 +2915,14 @@ exactly as much as the empty one.
 **So name the tool's gate between rendered and running, and assert THAT:** find where the activation
 decision is stored, read it in the check, and report an unactivated config as its own state, never as
 in sync. **Calibrate the check on one activated config first:** a detector for an absence it has never
-seen present cannot be shown to match anything.
+seen present cannot be shown to match anything. A gate whose rule list is a separate file is not armed
+until some layer ships that file, and the health check reports its absence as a gap.
 
 **Scope: the mirror is a tool with no activation layer.** Where a config is documented as always
 trusted, rendered *is* running, and demanding an activation record would block a correct install
-forever. Find the gate; never assume one exists.
+forever. Find the gate; never assume one exists. Where a proxy reloads by itself, moving a
+live address to a backend that does not exist yet is therefore an outage from the moment it merges: start
+the backend first.
 
 ## An edit addressed by REGION is a claim about every line in that region
 
@@ -2886,6 +2992,16 @@ is the fact and the comment is an artifact with a date on it; treat a confident 
 a hypothesis to re-measure, particularly when it is the reason you were about to skip reading
 something.
 
+## A write between two markers refuses anything but one clean pair
+
+**A program that replaces the text between two markers proceeds only on exactly one begin line and one
+end line, in that order, both outside a code block.** It appends only when neither marker exists. In
+every other case it returns an error and leaves the file unchanged. Otherwise one stray marker makes
+the next pass delete the hand-written text between them and report success.
+
+**Scope:** files that people edit too. **Where it is wrong:** a file the program owns, which is
+rewritten whole.
+
 ## The mechanism that performs a process is not deployed BY that process
 
 **A tool that carries out a process is usually not itself installed by it.** Improvements to the tool
@@ -2941,7 +3057,7 @@ tool it calls, runs it or at least checks it in the same change.
 - **An interface change greps every caller in every layer**: instruction files and scheduled routines,
   not only scripts. `bin/prose-command-check` checks the cheapest part mechanically: every
   `bin/<tool> --flag` named in a fenced shell block or in inline code must still appear in that tool's
-  source.
+  source. A new exit code is such a change too: update every document that names the codes.
 - Measured: a tool dropped a flag, its own tests were updated, and two nightly routines still called the
   old flag in their text; separately, a redaction pass broke a skill's lookup command for weeks, and the
   failure read as "nothing found".
@@ -2955,7 +3071,9 @@ tool it calls, runs it or at least checks it in the same change.
 **A change that adds an observer (a monitor, an alert, a scheduled check) delivers it running, or ships
 an alarm on its absence.** Merged code is not a watching process. A hold or an all-clear tied to a
 change lifts per environment, and only once that environment serves the change: *merged* and
-*deployed to staging* say nothing about production. **Where it is wrong:** an observer shipped
+*deployed to staging* say nothing about production. A claim that closes work, or that authorises the
+next step, is read from the component that enforces it. When a declared grant is denied, check the live
+version first: the declaration may never have been applied. **Where it is wrong:** an observer shipped
 disarmed on purpose, with its arming condition written beside it, is a plan, not a defect.
 
 ## A push follows a commit only when HEAD MOVED
@@ -2988,7 +3106,8 @@ that produced no new information.
 reachability note** — it says exactly what is true and does not rot. **The first SHA worth pinning is
 the MERGE commit**, because it is the first identifier that is both *stable* and *reachable from the
 default branch*. Those are two different properties and a citation needs both: a tip is reachable and
-unstable, an abandoned commit is stable and unreachable.
+unstable, an abandoned commit is stable and unreachable. An integrity check compares the artifact's
+content digest, never a tag or a hash of its name, unless the reference is itself the digest.
 
 ⚠️ **The obligation runs the other way too: an artefact under active citation is FROZEN.** Once
 someone has quoted your document, improving it silently breaks their quote — the same contract as a
@@ -3308,7 +3427,8 @@ about *reachability* that the data structure itself establishes. It also reports
 1`) rather than picking a side, which is the behaviour the rule is asking for. What has no such
 relation is two **file contents**, two **hashes**, or two **timestamps**: nothing inside them says
 which supersedes which, and an mtime is a fact about a filesystem rather than about which version is
-authoritative.
+authoritative. So a gate that blocks on drift compares content; size and time only decide whether to
+read again.
 
 **So the test is not "how many things did you compare" but "what orders them".** Ancestry orders
 commits; a recorded event orders states; sequence numbers and monotonic versions order writes.
@@ -3335,7 +3455,9 @@ Calling it done is a false claim, not an optimistic one.
 - **So the check must be systematic**: backup wiring is the step with no user-visible
   symptom until the data is already gone, which is exactly why it loses the race against
   the next feature. Put the assertion INSIDE the deploy gate (smoke test asserts a fresh
-  object exists in the remote bucket), never on a follow-up list.
+  object exists in the remote bucket), never on a follow-up list. Every run also checks the
+  shipped object's size against an expected range: growing data can later cross the store's
+  limit for one object, and an empty export uploads without error.
 - **Applies to language in hand-overs**: never write "✅ Live" in a board, changelog, or
   client-facing doc for a service whose backup has not been observed landing. Write "live,
   backups unverified" until it has — that distinction is the entire point of the rule.
@@ -3514,7 +3636,18 @@ that will be reverted without telling anyone.
 
 The same shape covers any rendered configuration — templated config, generated container manifests,
 rendered dotfiles. **An artifact that has a generator has exactly one durable edit point, and it is
-not the artifact.**
+not the artifact.** When two tasks each render the whole file, every render drops the other's part, so
+every sanctioned part belongs in the one source. The first time a deployment supplies a file that the
+service kept in its own data directory, prove that the live copy was stock, or carry its content over.
+
+## A deploy that renders a config directory also removes what it no longer renders
+
+**A copy-only deploy leaves the old files behind, and one bad leftover can stop the whole set from
+loading while the deploy stays green.** Remove them, or write a fresh directory and switch to it. Alert
+when the set is not loaded or is empty.
+
+**Scope:** a service that loads a directory as one unit. **Where it is wrong:** a directory where people
+add files of their own. There, give the rendered set its own subdirectory.
 
 ## A config file read only from the tool's input root goes inert when the input widens
 
@@ -3631,13 +3764,18 @@ the bad days progressively become the baseline: the ratio improves while nothing
 signal on its **absolute** value, and keep the ratio only for detecting the onset. **Where it is
 wrong:** a seasonal or traffic-driven series, where the absolute number means nothing and an absolute
 floor pages every quiet weekend. The deciding question is whether **zero is a legitimate value** for
-the series. If it is not, zero must trip an absolute rule.
+the series. If it is not, zero must trip an absolute rule. An alarm on *now minus the lowest value in
+the window*, on a series that grows in regular steps, needs a window shorter than the time between two
+steps (and long enough to hold several samples). A longer one adds two normal steps and fires on a
+steady series.
 
 **The mirror: an alert on a BAD value resolves when its series VANISHES.** A threshold or freshness
 rule evaluates only the series that exist, so when the target becomes unreachable (the scrape fails,
 the exporter dies, a label changes) the expression returns nothing and the alert resolves: a recovery
 nobody observed. Pair each such rule with one that fires on the series being absent, and read a
-resolve with no series behind it as unmeasurable, never as healthy. **Scope:** threshold or freshness
+resolve with no series behind it as unmeasurable, never as healthy. An absence function returns few or
+none of the series's labels, so joining it to another condition needs a join on no labels, proven with
+a series that is truly absent. **Scope:** threshold or freshness
 rules on a scraped or pulled series; a pushed or recording-rule input can fall silent in other ways,
 and each needs its own absence check. **Where it is wrong:** a series
 removed on purpose, such as a retired target; there the absence rule is retired in the same change.
@@ -3675,6 +3813,9 @@ disk-image ticket.
 - **A closed ticket is never the answer to a new firing.** A ledger that appends and returns its
   first match keeps handing back the closed predecessor; it must return the newest open match, or
   nothing.
+- **Silencing a page is the same lookup.** Key it on the finding's class and subject: a key on the host,
+  the run or the process start lets the first finding silence a later, different one. Collapse
+  duplicates in the display, never by excluding a source, and read the value first.
 - **Scope:** any alert-to-ticket or alert-to-runbook mapping used for deduplication or triage. An
   alert whose name already identifies one resource (one host, one job) is keyed narrowly enough; the
   rule binds alerts that span many resources under one name.
@@ -3696,7 +3837,8 @@ reproducible.
 - **Probe the way the job runs:** a fresh connection (`ssh -o ControlPath=none`, or the harness's
   equivalent), no forwarded agent, the job's own identity and environment (its user, `env -i`, the
   scheduler's working directory). Where the job can run under its real scheduler on demand, trigger
-  it there instead of imitating it.
+  it there instead of imitating it. Turning off the *creation* of a shared connection does not stop the
+  *use* of one that already exists, so unset its path as well.
 - **Record the state the job will run under** next to the result: whether a socket, an agent or an
   unlocked store was present during the probe. A result without that line cannot be compared with the
   real run.
@@ -3740,7 +3882,9 @@ sixty items held over two hundred, because a sweep read one page of a hundred an
 inherited its number. It confirms itself, because a page looks like a complete list. **The mirror:** a
 server that caps the page size below your limit returns *fewer than requested* and is still truncated,
 so trust a total the server reports, not the shortfall. A listing in its default sort order can also
-miss items from a time window; sort or filter by the window you mean.
+miss items from a time window; sort or filter by the window you mean. A check that prints only the
+first N findings says so beside the list and offers the full set, unless the content itself must not be
+printed.
 
 ## A long browser harvest checkpoints to the PAGE, because the session is the fragile part
 
@@ -3784,7 +3928,9 @@ browsers.
 **Scope:** runs whose units are independent and whose partial output is useful. **Where it is wrong:**
 an operation that must be atomic — a transaction, a migration, a signing ceremony — is the opposite
 case: a half-written result there is worse than no result, and the correct shape is all-or-nothing
-with a clean abort, never a checkpoint. A short run (seconds) with expensive per-unit persistence is
+with a clean abort, never a checkpoint. Write-then-rename is all-or-nothing only when the temporary
+name cannot match the pattern the reader lists; test the names, because a test of the contents cannot
+see it. A short run (seconds) with expensive per-unit persistence is
 also an exception: the test is the ratio between the checkpoint's cost and the re-run it would save,
 not the ambition of the run.
 
@@ -3816,6 +3962,16 @@ terminal to fail into, so its failure is silent unless the collect step checks t
 missing marker after the expected time is a failure to report, never "still running" by default.
 Measured: a foreground remote inventory lost its connection after 17.6 h. Its finished units
 survived only because it printed one record per unit as it went.
+
+## A step is "stopped" only when its whole process group is gone
+
+**The main process often exits on the first signal while a child works on, so the record says stopped
+and the work continues.** A supervisor that ends a step at its deadline signals the whole process group,
+then confirms that the group is gone before it reports *stopped*. A group it cannot confirm is reported
+as ORPHANED.
+
+**Scope:** a supervisor that owns what it starts. **Where it is wrong:** a daemon that the step starts
+on purpose, or a platform that already ends the whole group.
 
 ## Reading a file at a ref must not WRITE the working tree
 
@@ -3900,7 +4056,8 @@ prompt on the human's own screen for an unrelated, already-saved login.
   fill/approve/reject`, a helper binary by its own name), or STRIPS the session's own override before
   running git (`env -i`, or `env -u` on one of the four names above) is refused outright. **The safe
   direction stays open:** unsetting the key, or setting it to empty, is exactly what the override
-  itself does.
+  itself does. List every scope that can turn the setting back on, an included config file among them,
+  not only the persistent and command-line forms, and keep a plain read of the setting allowed.
 - **Mirror of "point the tool at an empty config, pin the endpoint first":** here the override is
   session-wide, not per-invocation, because there is no single wrapper every git call already goes
   through the way a container run goes through one committed script.
@@ -3951,12 +4108,15 @@ required no action, and nobody re-examines it.
 command's status and fail the probe when it fails; where a stale answer is tolerable, say *as of
 when* in the output rather than leaving the reader to assume *now*. A probe whose refresh silently
 failed does not know it is stale — which is the whole difficulty, and the reason this cannot be left
-to the reader's judgement.
+to the reader's judgement. A refresh can also succeed on a source that nobody writes any more: report,
+and alarm on, the age of the source's last change against that source's own rhythm, and give a retired
+source an end state.
 
 ⚠️ **The general form, and it is worse than a discarded exit code: a command can report failure in
 its STATUS while still emitting well-formed, USABLE output.** A guard that inspects the output
 therefore cannot see the failure — not because the guard is weak, but because there is nothing wrong
-with what it is looking at. **Test the status. The payload is not a proxy for it.**
+with what it is looking at. **Test the status. The payload is not a proxy for it.** By default a pipe
+reports only its last stage's status, so read the script's own.
 
 Measured, on `git merge-tree --write-tree` between two genuinely conflicting branches:
 
@@ -4100,7 +4260,9 @@ names the categories or only the number.
 **Under `set -euo pipefail`, a command that fails INSIDE `<( … )` does not fail the script.** The
 substitution's subshell dies, the reader is handed an empty stream, and the enclosing loop completes
 normally with exit 0. So `while read … ; done < <(producer)` reports success for a producer that never
-ran. `pipefail` does not help here: a process substitution is not a pipeline.
+ran. `pipefail` does not help here: a process substitution is not a pipeline. `set -e` is also off in a
+whole function called under `||`, `&&` or `if`, so a function that changes something returns on each
+failing command itself. A probe is different, because its failure is an answer.
 
 **Why it matters more than it looks:** the failure mode is not an error, it is a plausible EMPTY
 result. A probe built this way writes a complete, well-formed, all-zero output, and every downstream
@@ -4153,7 +4315,8 @@ and "genuinely empty" are indistinguishable from inside the container.
 **So: any consumer of a mounted volume must verify the mount by content it did not create** — a marker
 file placed by whatever performs the mount, asserted before the first read, with a refusal rather than
 a zero result when it is absent. Checking that the directory exists, is readable, or that a listing
-succeeded, proves nothing.
+succeeded, proves nothing. Check the marker before the first *write* too: an unmounted path accepts it
+on the local disk and reports success.
 
 **Scope:** container bind mounts whose source is a network share, an external disk, or anything
 mounted by a separate step. **Where it is wrong:** the guard belongs at the READER, not as a refusal to
@@ -4192,6 +4355,9 @@ else's library, assert the refusal AT THE BOUNDARY, not the setting.** A test th
 over the limit and expects a rejection is the only thing that distinguishes a limit from a hint. The
 same shape appears wherever a threshold has two severities (warn/fail), a soft and a hard rlimit, or a
 quota with a burst allowance: the number you set is not necessarily the number that stops anything.
+Test the exact limit too, where the comparison is just false: a quiet case far below it lets every
+threshold between them pass. A number that is only a comfort setting needs neither test. A retry limit
+counts before the call, because a count raised only after the call returns never counts a hang.
 
 **Scope:** third-party guards configured by a numeric threshold, where the library chooses the
 enforcement semantics. **Where it is wrong:** do not "fix" this by halving the setting so the hard stop

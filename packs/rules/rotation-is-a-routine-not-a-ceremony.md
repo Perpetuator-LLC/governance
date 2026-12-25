@@ -15,6 +15,10 @@ every exposure becomes a severity debate and a backlog item.
   safe to re-run, and the value never reaches a human or an agent. It is infrastructure: when the
   topology drifts it gets fixed, not worked around, and its header names symptom → root cause →
   knobs so the next failure is diagnosable from the error text alone.
+  - While old and new overlap, select each credential by the identifier the mint returned, never by its
+    position in the provider's list, and read the state back per identifier.
+  - A signed token minted from the old credential stays valid until it expires. Check the credential
+    again on use, or state the token's lifetime as the revocation delay.
 - **An inventory, with the row written BEFORE the credential is minted: one row per CREDENTIAL**, not
   per identity (one bot holding a token in two systems is two rows). The row names where the value is
   stored (the exact path, "infrastructure state only", or "not stored"), who consumes it, the

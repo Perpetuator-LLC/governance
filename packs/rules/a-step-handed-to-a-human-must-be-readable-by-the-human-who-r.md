@@ -43,7 +43,8 @@ removed the blame lands on the detector rather than on the person who scoped it.
 render-source check written for a review-gated repository, applied to a vault whose working tree *is*
 its source of truth and which a sync timer leaves permanently ahead of its remote; it would have
 fired every session, forever. **A guard that cries wolf is on its way out even while everyone agrees
-it is right.**
+it is right.** On a false refusal, also ask whether the action then took another path, and whether that
+path is guarded.
 
 This is the third face of a failure already named twice here — a permanently-red gate trains everyone
 to ignore red, and a checker that fires is not a checker that is right. The new face: **a guard can be

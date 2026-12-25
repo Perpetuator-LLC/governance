@@ -32,7 +32,9 @@ accident — so the defect cannot appear in them. Two properties that do it:
   holding a near-miss returns **3**. Taking the first result hides it either way. ⚠️ **The shipped
   failure is silent and plausible** — the caller gets a neighbouring record rather than an error or
   an empty result, so nobody reports it as a bug. Whenever a test asserts uniqueness, exactness or
-  "resolves to one", the fixture must contain the thing that would break it.
+  "resolves to one", the fixture must contain the thing that would break it. A key joined from
+  free-text fields escapes its separator, or hashes a canonical form, and its test is a constructed
+  pair that would collide.
 - **Window-missing, and probably the commonest of these.** The fixture sets up the right
   condition but applies it *outside the interval where the code is vulnerable* — before the operation
   starts, or after it finishes. Nothing is wrong with the input; the timing of the perturbation means

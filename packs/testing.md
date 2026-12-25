@@ -24,7 +24,8 @@ rule: a-single-red-is-a-hypothesis-not-a-baseline
 **A double that RETURNS an error where production RAISES one — or returns a shape production never
 returns — exercises a branch production cannot reach.** The spec then proves only that the double is
 self-consistent with the assertion written beside it. The real path can be absent for the entire life
-of the test.
+of the test. A double behind a *nothing was changed* claim records or refuses every call it can receive;
+one that ignores a call it does not know lets the change pass unseen.
 
 rule: a-test-double-must-fail-the-way-the-real-collaborator-fails
 

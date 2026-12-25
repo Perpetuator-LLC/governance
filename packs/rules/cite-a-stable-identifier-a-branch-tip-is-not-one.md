@@ -13,7 +13,8 @@ that produced no new information.
 reachability note** — it says exactly what is true and does not rot. **The first SHA worth pinning is
 the MERGE commit**, because it is the first identifier that is both *stable* and *reachable from the
 default branch*. Those are two different properties and a citation needs both: a tip is reachable and
-unstable, an abandoned commit is stable and unreachable.
+unstable, an abandoned commit is stable and unreachable. An integrity check compares the artifact's
+content digest, never a tag or a hash of its name, unless the reference is itself the digest.
 
 ⚠️ **The obligation runs the other way too: an artefact under active citation is FROZEN.** Once
 someone has quoted your document, improving it silently breaks their quote — the same contract as a

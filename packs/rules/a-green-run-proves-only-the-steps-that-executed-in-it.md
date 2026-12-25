@@ -48,4 +48,13 @@ that smaller than the job's roster.**
   the change, or set `force_handlers`. **The mirror:** content delivered through a bind mount changes
   nothing that `compose up -d` acts on (same container), so the handler's recreate is the only
   restart, and the check must follow it. **Scope:** any play whose verification shares a play with a
-  notify.
+  notify. A role included twice registers one handler, which runs once with the last include's
+  variables, so put the consumer in the handler's name.
+- **A check whose own tool is missing fails.** In a run that gates a merge, a check step first proves
+  that its tool is present. A step that skips itself without the tool shows green for work nobody did.
+- **A suite's totals do not prove that a named test ran.** A condition that names one test is met by a
+  step that runs that test alone and requires exactly one pass (or its known number of cases) and no
+  skip.
+- **A job marked *allowed to fail* hides a real regression inside it.** Mark the single unstable tests
+  instead, so the rest of the job still blocks. **Scope:** a job that is meant to gate; a purely
+  advisory one may stay as it is.

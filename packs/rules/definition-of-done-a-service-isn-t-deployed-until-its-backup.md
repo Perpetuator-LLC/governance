@@ -20,7 +20,9 @@ Calling it done is a false claim, not an optimistic one.
 - **So the check must be systematic**: backup wiring is the step with no user-visible
   symptom until the data is already gone, which is exactly why it loses the race against
   the next feature. Put the assertion INSIDE the deploy gate (smoke test asserts a fresh
-  object exists in the remote bucket), never on a follow-up list.
+  object exists in the remote bucket), never on a follow-up list. Every run also checks the
+  shipped object's size against an expected range: growing data can later cross the store's
+  limit for one object, and an empty export uploads without error.
 - **Applies to language in hand-overs**: never write "✅ Live" in a board, changelog, or
   client-facing doc for a service whose backup has not been observed landing. Write "live,
   backups unverified" until it has — that distinction is the entire point of the rule.

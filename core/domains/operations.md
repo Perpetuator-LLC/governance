@@ -417,7 +417,8 @@ the three lines answer: *what happens with my decision, and why was I needed?*
 human's verb and drops the condition that gated it (*"file it upstream"*, without *"once you have
 checked whether a newer version fixes it"*) parks work an agent could have done. Name the precondition
 and its owner, and if an agent can run it, run it first. On a re-raise, read the source, not the
-record: a record that has been re-parked twice is evidence about the record. **Where it is wrong:**
+record: a record that has been re-parked twice is evidence about the record. Before a person touches a
+key, check that the identity that will act can see the resource and may act on it. **Where it is wrong:**
 when the precondition is itself gated (a secret, production), the ask is ripe as it stands; name both
 gates.
 
@@ -1112,7 +1113,8 @@ reach the place reports NOT VERIFIED and asks for the path, never "missing"; and
 verifies its own act, because the owner's check is a second route, not a substitute. The case this
 catches: the human believes a copy exists, the tracking record says it was never made, and the
 planned path is wrong by one folder. Belief, record and place give three answers until someone
-reads the place.
+reads the place. A changed setting on a machine leaves no manifest, so when later work depends on it,
+the owner reads the live value from the host, or reports NOT READ.
 
 ## Find before you ask: when agents run on several machines, a search of one is not a search
 
@@ -1287,6 +1289,25 @@ refuses a script or a fenced shell block where a compound command (`for/while �
 `{ … }`, `( … )`) or `exec` redirects stdout to a path and a `cat` of that same path either appears
 inside the redirected body, follows a backgrounded instance of it, or follows an `exec` redirect to
 it — never a `cat` that simply follows a compound's redirect that already closed.
+
+## An unattended run needs a recorded approval for each tool it calls
+
+**A permissive mode, or an "allow once" given during a test, records nothing, so the run waits for ever
+on a prompt and holds its slot.** Approve exactly the tools it uses, prove that with one unattended run,
+and make any other prompt time out loudly.
+
+**Scope:** the harness's own tool permissions. **Where it is wrong:** a credential gated on a person's
+presence. It never gets a standing approval.
+
+## Before folding scheduled jobs into one run, ask what each start time is for
+
+**A start time is either a convenience or a precondition.** A job that must read after a close, a full
+day or another party's publish keeps its own time: folded, it still succeeds and measures the wrong
+window. The order between two jobs is a precondition too, so a job that reads another's output runs
+after it.
+
+**Scope:** jobs that each have a schedule of their own. **Where it is wrong:** a job that only needs
+some time overnight. It folds freely.
 
 ## A context reset releases nothing — walk what the session holds before it
 

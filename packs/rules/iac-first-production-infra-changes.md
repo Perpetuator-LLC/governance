@@ -27,3 +27,6 @@ this*. Read the refusal as a routing signal before you report it upward as a blo
 **Litmus:** if the recipe contains inline SQL or a `python -c` against a prod service, stop and write
 the command/script instead. Verification counts as interaction — "check how many rows are expired" is
 a management command, not a paste-block of SQL. Ad-hoc commands are for read-only diagnosis only.
+**A shared, long-lived environment is applied from the merged default branch, not from the branch under
+review:** the next apply from another branch would undo the unmerged change. This does not bind a plan,
+or an environment made to be thrown away.
