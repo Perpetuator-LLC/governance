@@ -43,18 +43,42 @@ check "known-BAD: names file, line and target" "grep -q 'dead.md:1' '$TMP/out' &
 rc="$(run --root "$TMP/r" "$TMP/r/docs/nodoc.md")"
 check "a pointer to a doc that does not exist fails" "[ '$rc' = '1' ] && grep -q 'NO-SUCH-DOC' '$TMP/out'"
 
-# governance#251: the pointer's OWN `doc.md → *target*` syntax wrapping across a line — not the
-# target's prose in the body doc, which the good.md case above already covers — used to vanish from
-# the scan entirely: FORM_A's `[^*\n]` stops at the newline, so a wrapped pointer matched nothing and
-# was never even counted as dangling. Resolved: exit 0, found, not silently invisible.
-cat > "$TMP/r/docs/wrapped.md" <<'DOC'
-See `ops.md` → *bold sub-rule that is
-wrapped across a line*.
-DOC
-rc="$(run --root "$TMP/r" "$TMP/r/docs/wrapped.md")"
-check "governance#251: a pointer wrapped across a line is still found, not invisible (exit 0)" "[ '$rc' = '0' ]"
-check "governance#251: …and it is the wrapped target that resolved, not a false positive" \
-  "grep -q '1 pointer(s), 0 dangling' '$TMP/out'"
+# A pointer's OWN syntax can wrap: inside the target, after the arrow, between two targets. Matching line
+# by line dropped such a pointer without counting it, so a renamed target behind a wrap read as clean.
+# Each case is checked with a live target and with a dead one: "found" alone would not show the second.
+wraps() {  # label, text with a live target, text with a dead target, pointers, line of the dead one
+  printf '%s\n' "$2" > "$TMP/r/docs/wrap-live.md"; printf '%s\n' "$3" > "$TMP/r/docs/wrap-dead.md"
+  rc="$(run --root "$TMP/r" "$TMP/r/docs/wrap-live.md")"
+  check "$1: a live target is found (exit 0)" "[ '$rc' = '0' ] && grep -q ' $4 pointer(s), 0 dangling' '$TMP/out'"
+  rc="$(run --root "$TMP/r" "$TMP/r/docs/wrap-dead.md")"
+  check "$1: a dead target is DANGLING, on the line its pointer starts" \
+    "[ '$rc' = '1' ] && grep -q ' $4 pointer(s), 1 dangling' '$TMP/out' && grep -q 'DANGLING .*wrap-dead.md:$5 .*section gone' '$TMP/out'"
+}
+wraps "wrapped inside the target" \
+  $'See `ops.md` → *bold sub-rule that is\nwrapped across a line*.' \
+  $'See `ops.md` → *bold sub-rule that is\nrenamed, section gone*.' 1 1
+wraps "wrapped, with a complete pointer on the same line" \
+  $'See `ops.md` → *Act → verify* and `ops.md` → *bold sub-rule that is\nwrapped across a line*.' \
+  $'See `ops.md` → *Act → verify* and `ops.md` → *a renamed\nsection gone*.' 2 1
+wraps "the arrow ends the line" \
+  $'First line, then see `ops.md` →\n*Act → verify*.' \
+  $'First line,\nthen see `ops.md` →\n*a renamed section gone*.' 1 2
+wraps "wrapped between two targets" \
+  $'See `ops.md` → *Act → verify* ·\n*bold sub-rule*.' \
+  $'See `ops.md` → *Act → verify* ·\n*a renamed section gone*.' 2 1
+wraps "wrapped inside one code span" \
+  $'See `ops.md → bold sub-rule that is\nwrapped across a line`.' \
+  $'See `ops.md → a renamed\nsection gone`.' 1 1
+wraps "wrapped in a block quote" \
+  $'> See `ops.md` → *bold sub-rule that is\n> wrapped across a line*.' \
+  $'> See `ops.md` → *a renamed\n> section gone*.' 1 1
+wraps "a second pointer on the continuation line is counted once" \
+  $'See `ops.md` → *bold sub-rule that is\nwrapped across a line* and `ops.md` → *Act → verify*.' \
+  $'See `ops.md` → *bold sub-rule that is\nwrapped across a line* and `ops.md` → *a section gone*.' 2 2
+printf 'It ends with `ops.md` →\n\n*Act* is a new paragraph.\n\n- an item: `ops.md` →\n- *verify* is another item\n- open: `ops.md` → *Act\n- verify* is a third\n\n## Heading: `ops.md` →\n*Act* is body text\n\n`ops.md` → *Act → verify*\n' > "$TMP/r/docs/blocks.md"
+rc="$(run --root "$TMP/r" "$TMP/r/docs/blocks.md")"
+check "a blank line, a new list item or a heading is not a wrap: only the complete pointer counts" \
+  "[ '$rc' = '0' ] && grep -q ' 1 pointer(s), 0 dangling' '$TMP/out'"
 
 rc="$(run --root "$TMP/r" "$TMP/r/docs/none.md")"
 check "an EMPTY scan refuses (exit 2), never reads as clean" "[ '$rc' = '2' ]"

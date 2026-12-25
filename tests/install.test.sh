@@ -64,6 +64,8 @@ put "$A1/harness/grok/agents/helper.md"  "grok helper override"
 put "$A1/bin/orgtool"                "orgtool"
 put "$A1/lib/prompt.sh"              "ask_operator() { echo asked; }"
 put "$C/lib/shared.sh"               "shared_helper() { :; }"
+put "$C/lib/clash.sh"                "core copy"
+put "$A1/lib/clash.sh"               "adapter copy"
 mkdir -p "$A1/lib/__pycache__"
 put "$A1/scheduled-tasks/daily/SKILL.md" "daily"
 put "$A1/settings/claude.json" '{"permissions": {"deny": ["Bash(adapter-deny*)"], "allow": ["Bash(ls*)"]},
@@ -147,6 +149,8 @@ check "lib holds per-file symlinks from core and adapters, and a folder inside i
   "[ -L '$H/.claude/lib/shared.sh' ] && [ \"\$(readlink '$H/.claude/lib/prompt.sh')\" = '$A1/lib/prompt.sh' ] && [ ! -e '$H/.claude/lib/__pycache__' ]"
 check "…and a script can source it from the home and call its function" \
   "[ \"\$(bash -c '. \"$H/.claude/lib/prompt.sh\" && ask_operator')\" = 'asked' ]"
+check "a lib name both layers hold goes to the later one, and is reported" \
+  "[ \"\$(readlink '$H/.claude/lib/clash.sh')\" = '$A1/lib/clash.sh' ] && grep -q 'COLLISION  lib/clash.sh: core overridden by adapter 1' '$TMP/install.out'"
 check "a symlinked skills/ is replaced by a real directory without writing through the old link" \
   "snap '$TMP/old-skills' | cmp -s - '$TMP/old-skills.before' && [ ! -e '$H/.claude/skills/legacy' ]"
 check "a hook in hooks/ that no layer provides is left alone" \
@@ -221,6 +225,11 @@ rm "$H/.claude/skills/core-only"
 rc="$(gov check --home "$H")"
 check "a deleted skill symlink ⇒ MISSING (exit 1)" \
   "[ '$rc' = '1' ] && grep -q 'MISSING  $H/.claude/skills/core-only' '$TMP/stdout'"
+gov "${I[@]}" >/dev/null
+rm "$H/.claude/lib/prompt.sh"
+rc="$(gov check --home "$H")"
+check "…and so is a deleted lib symlink: a script that sources it would stop at its first line" \
+  "[ '$rc' = '1' ] && grep -q 'MISSING  $H/.claude/lib/prompt.sh' '$TMP/stdout'"
 gov "${I[@]}" >/dev/null
 
 ln -sfn "$TMP/elsewhere/OLD.md" "$H/.claude/hooks/gate.sh"
@@ -536,6 +545,9 @@ rc="$(nolink install --home "$HN" --repo "$C" --adapter "$A1" --no-local)"
 after="$(snap "$HN")"; nb="$(backups "$HN")"   # compared as variables: snapshots span lines
 check "where symlinks cannot be made, install REFUSES and the home is untouched, no backup taken" \
   "[ '$rc' = '2' ] && grep -q 'cannot create symlinks' '$TMP/stderr' && [ \"\$after\" = \"\$before\" ] && [ '$nb' = '0' ]"
+rc="$(PYTHONIOENCODING=cp1252 nolink install --home "$HN" --repo "$C" --adapter "$A1" --no-local)"
+check "…and on a cp1252 console the refusal, on standard error, keeps its arrows readable" \
+  "[ '$rc' = '2' ] && grep -q 'Settings → System → For developers' '$TMP/stderr'"
 rc="$(nolink install --home "$HN" --repo "$C" --adapter "$A1" --no-local --dry-run)"
 check "…a dry run still plans (it writes nothing, so it needs no links)" "[ '$rc' = '0' ] && grep -q 'dry run:' '$TMP/stdout'"
 

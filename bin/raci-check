@@ -9,23 +9,28 @@ A TABLE is checked when its header row has an R column and an A column: a header
 or `A`, or starts with `Responsible` or `Accountable` (markup and a parenthesised note ignored, so
 `**R**esponsible (does the edit)` counts). Every other table is ignored.
 
+Every form Markdown renders as a table counts: a separator row of one dash per column, rows without the
+outer pipes, a table inside a block quote. A row runs to the next blank line, as it does when rendered.
+
 A CELL names its parties. Parenthesised text is a note, never a party: `billing-lane (its build twin)` is one.
-Parties are separated by `·` `/` `+` `&`. A comma is prose, not a separator: ownership cells read
+Parties are separated by `·` `/` `+` `&` or a line-break tag. A comma is prose, not a separator: ownership cells read
 `whoever creates it, at creation` or `X, or the lane on its direction`, and a list split on commas
 cries wolf on them (measured on a real ownership document: three of seven findings were commas). An
 empty cell, or one that is only `—` `–` `-` `?` `none` `tbd` or `n/a`, names none. Other prose is not
 parsed either: `X with Y` is one party, so a table meant to be checked names its parties plainly.
 
 ⚠️ AN EMPTY SCAN IS NOT A CLEAN SCAN. Paths that hold no RACI table at all exit 3 (NOT CHECKED): a
-table whose header was renamed would otherwise pass forever.
+table whose header was renamed would otherwise pass forever. So does a RACI table with no rows, even
+beside a full one: nobody owns anything in it, and nothing was checked.
 
 Usage:  raci-check [--json] PATH...
-Exit:   0 every row has one R and one A · 1 finding(s) · 2 cannot run · 3 no RACI table found
+Exit:   0 every row has one R and one A · 1 finding(s) · 2 cannot run · 3 no RACI table found, or one without rows
 """
 import argparse, json, re, sys
 
 NONE = {"", "—", "–", "-", "?", "none", "tbd", "n/a"}
-SEP = re.compile(r"\s*(?:·|/|\+|&)\s*")
+SEP = re.compile(r"\s*(?:·|/|\+|&|<br\s*/?>)\s*", re.I)
+NOT_APPLICABLE = re.compile(r"(?<!\w)n/a(?!\w)", re.I)   # its slash is not a separator
 MARKUP = re.compile(r"[*_`]")
 NOTE = re.compile(r"\([^()]*\)")
 
@@ -39,7 +44,7 @@ def plain(cell):
 
 
 def parties(cell):
-    return [p for p in SEP.split(plain(cell)) if p.strip().lower() not in NONE]
+    return [p for p in SEP.split(NOT_APPLICABLE.sub("none", plain(cell))) if p.strip().lower() not in NONE]
 
 
 def cells(line):
@@ -60,23 +65,27 @@ def column(header, letter, word):
     return None
 
 
-SEPARATOR_ROW = re.compile(r"^\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$")
+SEPARATOR_ROW = re.compile(r"^\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$")
+PIPE = re.compile(r"(?<!\\)\|")
+QUOTE = re.compile(r"^(?:\s*>)+")
+OTHER_BLOCK = re.compile(r"^(?:#{1,6}\s|```|~~~|[-*+]\s|\d+[.)]\s|<!--)")   # ends a table without a blank line
 
 
 def check(path, text):
-    """(tables, rows, findings) for one file."""
-    lines = text.splitlines()
-    tables, rows, findings = 0, 0, []
+    """(tables, rows, findings, lines of the tables without rows) for one file."""
+    lines = [QUOTE.sub("", l).strip() for l in text.splitlines()]
+    tables, rows, findings, empty = 0, 0, [], []
     i = 0
     while i < len(lines):
-        if lines[i].lstrip().startswith("|") and i + 1 < len(lines) and SEPARATOR_ROW.match(lines[i + 1].strip()):
+        if i + 1 < len(lines) and all(PIPE.search(l) for l in lines[i:i + 2]) and SEPARATOR_ROW.match(lines[i + 1]):
             header = cells(lines[i])
             r, a = column(header, "r", "responsible"), column(header, "a", "accountable")
             i += 2
             if r is None or a is None:
                 continue
             tables += 1
-            while i < len(lines) and lines[i].lstrip().startswith("|"):
+            first = i
+            while i < len(lines) and lines[i] and not OTHER_BLOCK.match(lines[i]):
                 row = cells(lines[i])
                 rows += 1
                 label = plain(row[0]) if row else ""
@@ -85,9 +94,11 @@ def check(path, text):
                     if len(got) != 1:
                         findings.append({"file": path, "line": i + 1, "row": label, "role": role, "parties": got})
                 i += 1
+            if i == first:
+                empty.append(f"{path}:{first - 1}")
             continue
         i += 1
-    return tables, rows, findings
+    return tables, rows, findings, empty
 
 
 def main(argv):
@@ -99,7 +110,7 @@ def main(argv):
         print("raci-check: name the files that hold RACI tables", file=sys.stderr)
         return 2
     tables = rows = 0
-    findings = []
+    findings, empty = [], []
     for path in args.paths:
         try:
             with open(path, encoding="utf-8") as f:
@@ -107,10 +118,13 @@ def main(argv):
         except OSError as e:
             print(f"raci-check: cannot read {path}: {e.strerror}", file=sys.stderr)
             return 2
-        t, n, found = check(path, text)
-        tables, rows, findings = tables + t, rows + n, findings + found
+        except UnicodeDecodeError:
+            print(f"raci-check: cannot read {path}: not UTF-8", file=sys.stderr)
+            return 2
+        t, n, found, bare = check(path, text)
+        tables, rows, findings, empty = tables + t, rows + n, findings + found, empty + bare
     if args.json:
-        print(json.dumps({"tables": tables, "rows": rows, "findings": findings}, ensure_ascii=False))
+        print(json.dumps({"tables": tables, "rows": rows, "findings": findings, "empty": empty}, ensure_ascii=False))
     else:
         for f in findings:
             what = f"no {f['role']}" if not f["parties"] else f"{len(f['parties'])} {f['role']}'s: " + ", ".join(f["parties"])
@@ -119,7 +133,9 @@ def main(argv):
     if tables == 0:
         print("raci-check: NOT CHECKED — no table with an R and an A column in the paths given", file=sys.stderr)
         return 3
-    return 1 if findings else 0
+    for where in empty:
+        print(f"raci-check: NOT CHECKED — the table at {where} has no rows", file=sys.stderr)
+    return 1 if findings else 3 if empty else 0
 
 
 if __name__ == "__main__":

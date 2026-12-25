@@ -86,5 +86,54 @@ printf '| item | R | A |\n|---|---|---|\n| escaped | a \\| — | x |\n' > "$TMP/
 rc="$(run "$TMP/esc.md")"
 check "an escaped pipe stays inside its cell" "[ '$rc' = '0' ]"
 
+# A table with no rows owns nothing: "0 findings" would read as clean.
+printf '| item | R | A |\n|---|---|---|\n\ntext\n' > "$TMP/empty.md"
+rc="$(run "$TMP/empty.md")"
+check "a RACI table with no rows is NOT CHECKED (exit 3), naming its line" \
+  "[ '$rc' = '3' ] && grep -q 'NOT CHECKED .*empty.md:1 has no rows' '$TMP/err'"
+rc="$(run "$TMP/good.md" "$TMP/empty.md")"
+check "…also beside a table that has rows (exit 3)" "[ '$rc' = '3' ]"
+rc="$(run "$TMP/empty.md" "$TMP/bad.md")"
+check "…and a finding elsewhere still wins (exit 1)" "[ '$rc' = '1' ]"
+
+# Every form that renders as a table is checked. Each bad table stands beside a good one, because a
+# table that is skipped is only visible there: alone it would already exit 3.
+forms() {  # label, the bad table
+  { printf '| item | R | A |\n|---|---|---|\n| fine | a | b |\n\n'; printf '%s\n' "$2"; } > "$TMP/form.md"
+  rc="$(run "$TMP/form.md")"
+  check "$1" "[ '$rc' = '1' ] && grep -qF \"broken: 2 R's: a, c\" '$TMP/out' && grep -q '2 table(s), 2 row(s), 1 finding(s)' '$TMP/out'"
+}
+forms "a second table in the same file is checked"            $'| item | R | A |\n|---|---|---|\n| broken | a / c | b |'
+forms "a separator row of single dashes is a table"           $'| item | R | A |\n|-|:-:|-|\n| broken | a / c | b |'
+forms "a table without the outer pipes is a table"            $'item | R | A\n--- | --- | ---\nbroken | a / c | b'
+forms "a table inside a block quote is a table"               $'> | item | R | A |\n> |---|---|---|\n> | broken | a / c | b |'
+forms "a row without outer pipes under a header with them"    $'| item | R | A |\n|---|---|---|\nbroken | a / c | b'
+forms "a line-break tag separates parties"                    $'| item | R | A |\n|---|---|---|\n| broken | a<br>c | b |'
+forms "a heading right under a table ends it"                 $'| item | R | A |\n|---|---|---|\n| broken | a / c | b |\n## Next'
+
+rc="$(run "$TMP/bad.md" "$TMP/good.md")"
+check "a bad file followed by a good one still fails, with all its findings" \
+  "[ '$rc' = '1' ] && grep -q '2 file(s), 2 table(s), 7 row(s), 4 finding(s)' '$TMP/out'"
+
+cat > "$TMP/none.md" <<'DOC'
+| item | R | A |
+|---|---|---|
+| one | none | x |
+| two | TBD | x |
+| three | n/a | x |
+| four | N/A | x |
+| five | ? | x |
+| six | nora/adam | x |
+DOC
+rc="$(run "$TMP/none.md")"
+check "none, tbd, n/a and ? name nobody: 'no R', never two parties" \
+  "[ '$rc' = '1' ] && [ \"\$(grep -c ': no R$' '$TMP/out')\" = '5' ]"
+check "…and a slash between two names that hold n/a's letters still separates them" "grep -qF \"six: 2 R's: nora, adam\" '$TMP/out'"
+
+printf '| item | R | A |\n|---|---|---|\n| caf\351 | a | b |\n' > "$TMP/latin1.md"
+rc="$(run "$TMP/latin1.md")"
+check "a file that is not UTF-8 cannot run (exit 2), never the exit code of a finding" \
+  "[ '$rc' = '2' ] && grep -q 'latin1.md: not UTF-8' '$TMP/err'"
+
 echo "  $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

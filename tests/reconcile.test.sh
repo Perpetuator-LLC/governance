@@ -241,6 +241,15 @@ rc="$(gov reconcile --home "$H")"
 check "…and so is a lib that is a file: the scripts that source from it would find nothing" \
   "[ '$rc' = '1' ] && status_of refused 'org-vault/.governance/lib'"
 rm "$ORG/.governance/lib"
+put "$ORG/.governance/lib/prompt.sh" "ask_operator() { echo asked; }"
+rc="$(gov reconcile --home "$H")"
+check "a lib/ added to the adapter is linked into an existing home, and a script can call its function from there" \
+  "[ '$rc' = '0' ] && [ -L '$H/.claude/lib/prompt.sh' ] && [ \"\$(bash -c '. \"$H/.claude/lib/prompt.sh\" && ask_operator')\" = 'asked' ]"
+rm "$H/.claude/lib/prompt.sh"
+rc="$(gov reconcile --home "$H")"
+check "…and a deleted lib link is put back" "[ '$rc' = '0' ] && [ -L '$H/.claude/lib/prompt.sh' ]"
+rm -r "$ORG/.governance/lib"
+gov reconcile --home "$H" >/dev/null
 printf '@GOVERNANCE.md\n' >> "$CL/CLAUDE.md"
 rc="$(gov reconcile --home "$H")"
 check "@GOVERNANCE.md twice in a CLAUDE.md ⇒ refused, never rewritten" \

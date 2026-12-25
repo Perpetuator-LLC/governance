@@ -32,7 +32,7 @@ INSTALL builds a harness home from CORE (--repo, default this repository) and ea
                           CRITICAL-FACTS.budget (one byte count each) cap those files: over either, the
                           install is refused until the file is trimmed or its budget is raised
   governance/<domain>.md  rendered: core/domains/<domain>.md → each adapter domains/<domain>.md
-  skills/ hooks/ agents/ bin/
+  skills/ hooks/ agents/ bin/ lib/
                           real directories holding one symlink per entry, core first, then adapters;
                           a later layer wins a name collision and the collision is reported — except
                           that no adapter may shadow a core hook: those are the floor
@@ -79,7 +79,8 @@ vaults under one root are refused: one machine has one organisation layer.
 RECONCILE reads the manifest and ensures, in order, reporting one line per item as `ok` (already right,
 nothing written) / `fixed` (changed) / `refused` (cannot be fixed safely):
   a. adapter shape      <adapter>/AGENTS.md exists (created from adapter-template/ if not); optional parts
-                        (skills/ hooks/ agents/ bin/ domains/ settings/ scheduled-tasks/), if present, are dirs
+                        (skills/ hooks/ agents/ bin/ lib/ domains/ settings/ scheduled-tasks/), if present,
+                        are dirs
   a2. sources           core and adapter each match their repository's origin/<default> by CONTENT: no
                         commit ahead or behind that touches them, no uncommitted change in them (untracked
                         files count inside a subtree source such as <vault>/.governance). A source that
@@ -476,7 +477,7 @@ def _hook_configs_grok(home):
 
 # The per-harness registry: adding a render target is one entry here, not an edit
 # at every site that used to spell the harness's name out. Each entry names: the parts (of
-# skills/hooks/agents/bin) this harness links in; whether it gets a merged settings.json; how its
+# skills/hooks/agents/bin/lib) this harness links in; whether it gets a merged settings.json; how its
 # own layer is planned (plan); and which hook config(s) under a home are its own (hook_configs, for
 # dead_hooks). HARNESSES is this registry's name order — every other site that iterates "the
 # harnesses" reads it from here instead of holding its own list.
@@ -691,6 +692,8 @@ def symlink_refusal(home):
     """None when a symlink can be created in HOME, else why not. Leaves nothing behind."""
     probe = os.path.join(home, f".governance-symlink-probe-{os.getpid()}")
     try:
+        if os.path.islink(probe):   # left by a run killed between the two calls; containers reuse pids
+            os.unlink(probe)
         os.symlink(os.path.join(home, "missing-target"), probe)
     except (OSError, NotImplementedError) as e:
         return str(e)
