@@ -767,6 +767,14 @@ exists.
 - **The same test covers every identifier the reader acts on, not only git refs:** a dashboard card,
   a CI run, a ticket, a document. A bare short id costs the reader a search for each mention, so it
   carries its full link.
+- **The link points at the artifact the line asks about, not at a neighbour of it.** A step that
+  says "check that change X is merged" and links only the tracking card FOR X looks linked and
+  passes every check above, yet the reader still has to hunt for X. The failure is invisible to
+  the writer because the two objects are related, so either link feels like the right one. Test
+  each step of a hand-off: *can the reader do exactly this step with one click from this line?*
+  Put the link in the step's own text, not only in a list of links elsewhere on the hand-off.
+  When the step needs both objects (the change to act on and the card that tracks it), link both:
+  the rule forbids the neighbour INSTEAD of the artifact, never beside it.
 - **A ref is a LINK — a forge URL — never bare.** A branch or tag written as plain text renders as
   a dead file path; issues, PRs and commits are the same. The reader cannot click an identifier,
   and cannot tell a live object from one that was never created.
@@ -1243,6 +1251,42 @@ reports success. Point it at a standing ticket that exists for the routine's rep
 ticket that closes when its fix lands; or have each pass file its own. **Where it is wrong:** a
 routine that only writes its own artifact (a log, a page) and reports to no ticket has no target to
 lose.
+
+**A script never reads the file it redirects into.** The usual way to write a leg is to run the work,
+redirect it to a scratch file, then print the file — `… done > "$S/out.txt" 2>&1`, then
+`cat "$S/out.txt"`. That is safe on its own: a compound command's redirect ends when the compound
+returns, same as a simple command's. It becomes `cat file >> file` — an append that feeds on itself
+and grows without bound — only when the redirect is **still open** where the `cat` runs: the
+compound was **backgrounded** (`… done > "$OUT" 2>&1 &`, so the write can still be running when the
+`cat` fires), the `cat` sits **inside** the redirected group or subshell itself, or the redirect came
+from **`exec`** (`exec > "$OUT" 2>&1`, which holds for the rest of the script, not just one command,
+so any later `cat` of that path in the same shell self-feeds whether or not anything is backgrounded).
+Measured: one such leg wrote 399 GB at about 440 MB/s, and a `cp` taken to snapshot it doubled that.
+⚠️ **The part a reader will not predict: every read of that file HANGS instead of failing.** `wc`,
+`grep`, `sort` and `cp` never reach the end of a file that grows faster than they read it, so they
+time out one after another with no error and no output. It looks like *"the tool is slow"*, and the
+natural response — wait, or retry the read — is the wrong one. What shows it is the file's size
+sampled twice, a second apart. So:
+
+- write the work to one path, and print a *bounded* verdict (counts, plus the rows that are not
+  clean) from a **different** path, or print nothing and let the caller read the file in a later,
+  separate invocation;
+- give any unbounded loop a hard cap that aborts with a stated reason, so a runaway ends as a finding
+  and not as a full disk.
+
+**Scope: scripts and backgrounded commands only.** **Where it is wrong:** at an interactive prompt,
+`cmd > f; cat f` is fine — a simple command's redirect ends with the command, and you can see that it
+has. A **foreground, non-backgrounded compound** followed by a `cat` of its target on a later line is
+the same: the redirect already closed when the compound returned, so this is NOT a self-feed — this
+is the rule's own lead example, and treating it as one is the mirror mistake (⚠️ *core AGENTS.md*: the
+exhibit that taught the rule is the thing that hides this case, because the real incident described
+above *was* backgrounded, and a fixture that drops that detail silently tests a different, safe
+shape). Reading the file *before* the redirect opens, or redirecting the file *into* a loop
+(`done < f`) and then reading it, writes nothing and is fine everywhere. `bin/redirect-read-check`
+refuses a script or a fenced shell block where a compound command (`for/while … done`, `if … fi`,
+`{ … }`, `( … )`) or `exec` redirects stdout to a path and a `cat` of that same path either appears
+inside the redirected body, follows a backgrounded instance of it, or follows an `exec` redirect to
+it — never a `cat` that simply follows a compound's redirect that already closed.
 
 ## A context reset releases nothing — walk what the session holds before it
 

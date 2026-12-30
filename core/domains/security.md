@@ -691,6 +691,28 @@ row are indistinguishable until the moment you need to revoke something.
 when someone is actively logging the person in — not at revoke time, when they may be
 unreachable and the account may already be the only record of its own existence.
 
+**The mirror: an account the register does not list.** A register answers *who should
+have access*. It cannot see an account that nobody wrote down: one made by hand outside
+the provisioning path, by a compromised admin, by a sign-up page left open, or by a
+vendor default. Reading the register will never find that account, because the register
+is the step that was skipped.
+
+1. **Every system that holds accounts has a read-only probe.** The probe lists the
+   system's live accounts and privileged grants and compares them with the register.
+   Either of these alerts the same day:
+   - an account that the register does not list;
+   - a privileged grant on an existing account that the register does not list.
+2. **The probe's own failure is a separate alert.** A probe that did not run reports
+   nothing, and that looks exactly like "no new accounts".
+3. **A system does not go live without its probe.** The probe is cheapest to write while
+   the system is being built. Add the system to the register in the same change.
+
+**Where this is wrong:** a system where accounts are meant to appear without a human,
+such as a customer sign-up realm or a public product. Rostering every account there is
+noise that teaches people to ignore the alert. Count those sign-ups and alert on a rate
+anomaly instead. Keep the per-account alert for any of those accounts that gains a staff,
+admin or privileged role: that is still the case this rule exists for.
+
 ## An agent acting for a person is a third kind of identity
 
 **Credential posture usually knows two classes: service accounts (one per consumer, least privilege)
@@ -778,6 +800,12 @@ either way.
   receives the credential.
 - **Drop the credential when a redirect leaves the pinned hosts,** and keep it on a redirect within
   them. A signed URL carries its own authorization and needs no token.
+- **A pin moves only through the issuer.** When a service appears to move, take the new host from
+  the issuer's own authenticated channel: a credential it re-issues to a signed-in user, or its
+  console. Never take it from the redirect, a DNS answer or a URL in a message. In a DNS or edge
+  hijack, those are exactly what the attacker controls. A redirect off the pinned hosts is a reason
+  to look, never the new pin. The pin is a host name: a pinned name that resolves to new addresses
+  has not moved, and TLS still checks it.
 - **Prove it with two local origins.** The first redirects to the second, which logs what it receives.
   Pass only when the second origin sees no credential **and** a redirect within the pinned hosts still
   succeeds. Stripping on every redirect breaks the service in the mirror direction, and a test of only
@@ -1163,3 +1191,42 @@ from a source that may omit fields, with or without waivers: a scanner with no w
 on an advisory URL fails open the same way. **Where it is wrong:** a field optional *in the domain*, or a permanent exemption declared as permanent, with a
 reason, and reviewed as such; the defect is absent silently equalling pass, and permanence smuggled
 in through a deadline field.
+
+## Activating a repository's git hook manager on a shared machine is an install
+
+**A repository's hook manager (pre-commit, husky, a committed hooks directory wired through
+`core.hooksPath`) runs code as the machine's user on every commit or push.** On a machine where agents
+work with forge and secret-store access, turning it on is an install and takes an install's gate. It
+is not a setup chore.
+
+Activate it only when every condition holds:
+
+| # | Condition | Why |
+|---|---|---|
+| 1 | Every remote hook's `rev:` is a **full commit SHA** (the version in a comment beside it), at a release past the organisation's soak window | a tag can be moved upstream, and the hook environment is built from whatever the tag points at the first time |
+| 2 | Every hook repository is the tool's **official upstream**, never a fork or a mirror | that repository is the code that runs |
+| 3 | Every extra dependency a hook installs is **exact-pinned** | a hook that builds from source, or installs its own packages, fetches more than its pin covers |
+| 4 | Prefer **local or system hooks** that call tools the machine already pins and verifies: a checksum-pinned binary over building the same tool from its hook repository | one verified copy of each tool, not a second build path. A local hook that runs the repository's own committed tests is fine **on a reviewed revision**: that code already passed the repository's review. On a branch that has not passed review (a feeder, a contributor's pull request, a merge of one), the hook configuration and every script it calls are that branch's unreviewed code, and committing, merging or pushing there with hooks active runs them. There, review the hook-config and hook-script diff before the first commit, or do the work in a checkout where hooks are not active and run the default branch's gate by hand. |
+| 5 | The hook manager itself comes from the **official channel, at a pinned version** | it is the first thing that runs |
+| 6 | The **first** time a machine trusts a new upstream hook repository, a **human** decides. Later revision bumps of an approved repository go through the normal dependency review | trusting a new upstream is a trust decision; a bump is a change |
+
+**Activation is a deliberate step, never a side effect.** A session-start check may warn that a
+repository's hooks are not active, naming the install step, but it never runs that step: installing
+runs repository code.
+
+**The mirror case: hooks that are not active are not the safe default either.** With no hook active,
+every push skips the repository's local gate, and nothing says so. Until a repository's hooks pass this
+rule, run its gate by hand, with the command the hook would run, before every push. Never skip it, and
+never bypass an active hook.
+
+**Scope.** This governs activating hooks on shared machines and machines where agents run with
+credentials. It does not govern a single developer's own laptop with no agent access, where the
+developer carries the risk alone. It is about activating a hook manager on a workstation; hooks the
+repository's CI runs inside its own isolated runners are its pipeline's concern.
+
+**Where it is wrong:** a repository whose hooks are all local, running only its own committed
+scripts with tools already on the machine, has no third-party upstream to vet **on a reviewed
+revision**. Conditions 1, 2, 3 and 6 then have nothing to check, and activation needs only conditions
+4 and 5, **unless a local hook fetches anything at run time**: `npx` without a lockfile, a `pip
+install`, `go run` of a remote module. A hook that downloads when it runs is back under condition 3.
+On a branch that has not passed review (a feeder, a contributor's pull request, a merge of one), the hook configuration and every script it calls are that branch's unreviewed code, and committing, merging or pushing there with hooks active runs them. There, review the hook-config and hook-script diff before the first commit, or do the work in a checkout where hooks are not active and run the default branch's gate by hand.

@@ -676,6 +676,25 @@ Three things make the fix stick:
   `finally` does not run on SIGKILL. A mutation tool that never edits the tree in place needs none
   of this.
 
+  **A mutant run that ends in a timeout, a panic or a crash is not a kill; it is the end of the
+  run.** Where tests share one process (most test runners, per package or per file), the crash
+  stops every test queued after it, and a gate that counts the failures logged before the crash
+  reports "the suite caught the mutant" when most of the suite never saw it. Report each test as
+  KILLED, SURVIVED or NOT RUN; every test the crash prevented is NOT RUN, and a gate with any NOT
+  RUN fails rather than passes. NOT RUN means stopped by the crash, not a platform skip or an
+  expected-failure mark, which read the same on the unmutated run. A hang counts as a kill only for
+  the one test whose own assertion bounds the time, and only when the unmutated code passes that
+  test inside the same bound; the rest of the suite must still run against the mutant. The usual
+  fix is a bounded client or deadline in the test harness, so an unanswered call fails one test
+  instead of hanging the run, plus a gate that fails by name on a panic or timeout the UNMUTATED
+  run does not also produce. A test that expects one (a death test, an expected-panic test, a
+  slow-client test that asserts a timeout) is scored by its own assertion, never by the gate: a
+  blanket "any panic fails" makes that gate impossible to pass, and the cheapest way out is to
+  delete the security test.
+  **Where it is wrong:** a runner that gives each test its own process, where the crash is raised
+  by the mutated code inside that test. There the crash is a real difference in behaviour for that
+  one test, and no other test was stopped by it.
+
 ⚠️ **A user reporting "I can do X" is usually reporting an AFFORDANCE, not a capability.** They saw
 the control; they may never have watched the request fail. Establish which before filing it as a
 hole in the server — the remedies are unrelated, and the wrong one sends people to audit a
@@ -3738,6 +3757,35 @@ case: a half-written result there is worse than no result, and the correct shape
 with a clean abort, never a checkpoint. A short run (seconds) with expensive per-unit persistence is
 also an exception: the test is the ratio between the checkpoint's cost and the re-run it would save,
 not the ambition of the run.
+
+**A long run on a REMOTE host is owned by that host, not by the session that started it.** A
+foreground remote-shell pipe (`ssh host cmd | tee file`) ties the run to every link between client
+and host: the client staying awake, the network path, the terminal. Any one of them failing kills
+the run, and over hours one of them will. Keep-alives stop only an *idle* timeout; they do not
+survive sleep or a roaming network. So a remote run expected to exceed about ten minutes:
+
+- **is copied to the host and started detached** (`nohup … > out 2> log < /dev/null &`, a terminal
+  multiplexer, or a transient service unit), with results and progress written to files *on the
+  host*. The start returns within seconds and reports the process id;
+- **takes a resume argument,** so a run that dies is restarted from its first unrecorded unit, per
+  the rule above;
+- **is collected by a separate, idempotent step** that copies results back only once the run's end
+  marker exists. Run early, it reports progress and copies nothing. After a successful collect it
+  retires the copied script and the run's output files from the host, under the organisation's
+  normal deletion policy, so finished runs don't pile up there;
+- **gets credentials scoped and timed to the run, never to the session.** A detached run outlives
+  the session that started it, so a credential it inherits does too. Hand it the narrowest
+  credential the run needs, with an expiry near the run's expected end, and never the starting
+  session's own login.
+
+**Where it is wrong:** a run that needs a live prompt mid-way (a presence-gated credential)
+front-loads the prompt or splits off the gated step as a short foreground one, rather than leaving a
+detached job waiting on an answer nobody sees. A run that *recurs* belongs to a scheduler unit with
+its own logs, not to a hand-started detached process. **The mirror:** a detached run has no
+terminal to fail into, so its failure is silent unless the collect step checks the end marker. A
+missing marker after the expected time is a failure to report, never "still running" by default.
+Measured: a foreground remote inventory lost its connection after 17.6 h. Its finished units
+survived only because it printed one record per unit as it went.
 
 ## Reading a file at a ref must not WRITE the working tree
 
