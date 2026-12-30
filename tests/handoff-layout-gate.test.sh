@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # tests/handoff-layout-gate.test.sh — known-answer tests for hooks/handoff-layout-gate.py.
 # The exhibit (a bare one-line `for` loop handed to the human) must be refused; a correct block must pass;
-# each rule R1–R6 must fire alone (R5 in its untimed and timed forms); the Stop-hook channel must emit {"decision":"block"} and allow a retry.
+# each rule R1–R7 must fire alone (R5 in its untimed and timed forms); the Stop-hook channel must emit {"decision":"block"} and allow a retry.
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 HOOK="$ROOT/hooks/handoff-layout-gate.py"
@@ -43,6 +43,115 @@ ${F}console
 for k in a b; do echo \$k; done
 ${F}"
 check "correct layout passes"                                0 "ok" "$GOOD"
+
+# R7: the clipboard is not a secret channel. clip <name> <want-rc> <want> <one command line>
+clip() {
+  check "$1" "$2" "$3" "## 👤 You
+► alice@workstation · 🔑 PROMPTS: alice · hidden key prompt
+📝 LOGGED → no
+${F}bash
+echo '▶ store · #7 · 1/1 · 12-03 16:24'
+$4
+echo \"■ store · #7 · 1/1 · done rc=\$?\"
+${F}"
+}
+clip "R7 exhibit (2026-12-03): pbpaste into a secret store stored the copied command" 1 "R7" 'pbpaste | bao kv patch secret/app api_key=- >/dev/null; pbcopy </dev/null'
+clip "R7: pbpaste is refused even with no secret word"        1 "R7" 'pbpaste > notes.txt'
+clip "R7: xclip -o and wl-paste are clipboard reads too"     1 "R7" 'xclip -selection clipboard -o | wc -c; wl-paste | wc -c'
+clip "R7: pbcopy of a token is refused"                        1 "R7" 'vault kv get -field=token secret/app | pbcopy'
+clip "R7: silent prompt into the store passes"                0 "ok" 'read -rs "K?key: "; printf %s "$K" | bao kv patch secret/app api_key=-; unset K'
+clip "R7: non-secret pbcopy (a URL) passes"                    0 "ok" 'printf %s https://example.org/docs | pbcopy'
+# coa send-back c219020 (2026-12-05): each row failed at 517b1bc9
+clip "R7: xsel short cluster -bo reads"                        1 "R7" 'xsel -bo > x'
+clip "R7: xsel short cluster -ob reads"                        1 "R7" 'xsel -ob > x'
+clip "R7: xclip -out reads"                                    1 "R7" 'xclip -selection clipboard -out > x'
+clip "R7: osascript the clipboard reads"                       1 "R7" "osascript -e 'the clipboard' > x"
+clip "R7: gcb (Get-Clipboard alias) reads"                     1 "R7" 'powershell -c gcb > x'
+clip "R7: pb''paste quoting still reads"                       1 "R7" "pb''paste > x"
+clip "R7: pb\\paste quoting still reads"                       1 "R7" 'pb\paste > x'
+clip "R7: quoted pb''copy of a token is refused"               1 "R7" "vault kv get -field=token secret/app | pb''copy"
+clip "R7: ssh private key file to the clipboard is refused"    1 "R7" 'cat ~/.ssh/id_ed25519 | pbcopy'
+clip "R7: credentials file to the clipboard is refused"        1 "R7" 'cat ~/.docker/credentials.json | pbcopy'
+clip "R7: the word 'pass' in a comment is not a secret store"  0 "ok" 'printf %s https://example.org/x | pbcopy  # pass this on'
+# cisa send-back c219260 (2026-12-05): a write passes only from a literal; each refuse row passed at 6f055323
+SILENT='read -rs "K?key: "; printf %s "$K" | pbcopy'
+clip "R7: silent prompt copied to the clipboard is refused"    1 "R7" "$SILENT"
+clip "R7: a dotenv file to the clipboard is refused"           1 "R7" 'cat app/.env.local | pbcopy'
+clip "R7: .netrc to the clipboard is refused"                  1 "R7" 'cat ~/.netrc | pbcopy'
+clip "R7: .pgpass to the clipboard is refused"                 1 "R7" 'cat ~/.pgpass | pbcopy'
+clip "R7: echo is not the one allowed write form"             1 "R7" "echo -n 'https://example.org/a' | pbcopy"
+clip "R7: a literal with a \$(…) inside double quotes is refused" 1 "R7" 'printf %s "https://x.org/$(whoami)" | pbcopy'
+# mutant: bring back word-based write detection; the silent-prompt row must catch it by name
+sed 's/return bool(LITERAL_COPY.match(line))/return not re.search(r"token|passw|secret|api[_-]?key|credential", line, re.I)/' "$HOOK" > "$TMP/mutant.py"
+if grep -q 'LITERAL_COPY.match(line)' "$TMP/mutant.py"; then fail "R7 mutant: sed anchor not found, mutant not built"
+else
+  printf '%s' "## 👤 You
+► alice@workstation · 🔑 PROMPTS: alice · hidden key prompt
+📝 LOGGED → no
+${F}bash
+echo '▶ store · #7 · 1/1 · 12-03 16:24'
+$SILENT
+echo \"■ store · #7 · 1/1 · done rc=\$?\"
+${F}" > "$TMP/mut.md"
+  if python3 "$TMP/mutant.py" --check "$TMP/mut.md" >/dev/null; then pass "R7 mutant (word list) is caught by the silent-prompt row"
+  else fail "R7 mutant (word list) still refuses the silent-prompt row: the KAT does not distinguish it"; fi
+fi
+# cisa send-back c219305 (2026-12-05): only option words after the copy command; `clip <` is a write. Each refuse row passed at fe7e4b20
+XFILE='printf %s x | xclip -selection clipboard ~/.netrc'
+clip "R7: xclip copying a file argument is refused"            1 "R7" "$XFILE"
+clip "R7: echo into xclip with a file argument is refused"     1 "R7" 'echo x | xclip -selection clipboard ~/.netrc'
+clip "R7: xclip -sel c -i with a file argument is refused"     1 "R7" 'echo x | xclip -sel c -i ~/.pgpass'
+clip "R7: clip < file is refused"                              1 "R7" 'clip < ~/.netrc'
+clip "R7: clip.exe < file is refused"                          1 "R7" 'clip.exe < secrets.txt'
+clip "R7: Set-Clipboard -Path file is refused"                 1 "R7" 'echo x | Set-Clipboard -Path ~/.netrc'
+clip "R7: literal into xclip -selection clipboard passes"      0 "ok" "printf %s 'https://x.org/a' | xclip -selection clipboard"
+# coa comment 219380 (2026-12-05): judge logical lines, one copy-command list (scb). Each refuse row passed at fe7e4b20
+clip "R7: a continuation that swaps the pipe for a redirect is refused" 1 "R7" "printf %s 'x' | pbcopy \\
+< ~/.netrc"
+clip "R7: scb (Set-Clipboard alias) is a write"                1 "R7" "powershell -c 'gc \$HOME/.netrc | scb'"
+clip "R7: a continuation before the copy command still passes" 0 "ok" "printf %s 'https://x.org/a' \\
+  | pbcopy"
+# cisa (2026-12-05, on f2551ace): the shell DELETES backslash-newline, so a command name split across it is still the command
+SPLITW="cat ~/.netrc | pb\\
+copy"
+clip "R7: pb\\<newline>copy is still a clipboard write"           1 "R7" "$SPLITW"
+clip "R7: pb\\<newline>paste is still a clipboard read"           1 "R7" "pb\\
+paste > x"
+# mutant: join continuations with a space; the split-name row must catch it
+sed 's/CONTINUATION.sub("", body)/CONTINUATION.sub(" ", body)/' "$HOOK" > "$TMP/mutant3.py"
+if ! grep -q 'CONTINUATION.sub(" ", body)' "$TMP/mutant3.py"; then fail "R7 mutant (space join): anchor not found, mutant not built"
+else
+  printf '%s' "## 👤 You
+► alice@workstation · 🔑 PROMPTS: alice · hidden key prompt
+📝 LOGGED → no
+${F}bash
+echo '▶ store · #7 · 1/1 · 12-03 16:24'
+$SPLITW
+echo \"■ store · #7 · 1/1 · done rc=\$?\"
+${F}" > "$TMP/mut3.md"
+  if python3 "$TMP/mutant3.py" --check "$TMP/mut3.md" >/dev/null; then pass "R7 mutant (space join) is caught by the split-name row"
+  else fail "R7 mutant (space join) still refuses the split-name row: the KAT does not distinguish it"; fi
+fi
+# mutant: allow any arguments after the copy command again; the xclip file-argument row must catch it
+python3 - "$HOOK" "$TMP/mutant2.py" <<'PY'
+import re, sys
+s = open(sys.argv[1]).read()
+m = re.sub(r'^CLIP_ARGS = .*$', lambda _: 'CLIP_ARGS = r"[^|;&<>$`\\n]*"', s, count=1, flags=re.M)
+open(sys.argv[2], "w").write(m if m != s else "")
+PY
+if [ ! -s "$TMP/mutant2.py" ]; then fail "R7 mutant (any args): CLIP_ARGS anchor not found, mutant not built"
+else
+  printf '%s' "## 👤 You
+► alice@workstation · 🔑 PROMPTS: alice · hidden key prompt
+📝 LOGGED → no
+${F}bash
+echo '▶ store · #7 · 1/1 · 12-03 16:24'
+$XFILE
+echo \"■ store · #7 · 1/1 · done rc=\$?\"
+${F}" > "$TMP/mut2.md"
+  if python3 "$TMP/mutant2.py" --check "$TMP/mut2.md" >/dev/null; then pass "R7 mutant (any args) is caught by the xclip file-argument row"
+  else fail "R7 mutant (any args) still refuses the xclip file-argument row: the KAT does not distinguish it"; fi
+fi
 check "no shell block at all: nothing to check"              0 "ok" "## Notes
 plain text, and a ${F}python
 print(1)

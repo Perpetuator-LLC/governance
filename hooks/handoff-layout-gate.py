@@ -30,6 +30,11 @@ fenced SHELL block (```bash / sh / zsh / shell / console):
   R6  a block with a header table above it must not ALSO have a `► <user>@<host>` line (or any symbol-prefixed
       `<user>@<host>` line: ▶, ➤, ▶️, →, 👉) there: the line
       restates the table, and the human reads the same facts twice.
+  R7  a block must not READ the clipboard (`pbpaste`, `wl-paste`, `xclip -o`, `xsel -o`, `Get-Clipboard`): the human
+      copies the block itself to run it, so the read returns the command text, not the value they copied before.
+      A block may WRITE the clipboard only in one form, `printf %s 'https://…' | pbcopy` plus option words. Any other write may
+      carry a secret: every app can read the clipboard, its history keeps it, and clipboard sync copies it to other
+      devices. A new secret comes in through a silent prompt (`read -rs`). Canon: domains/security.md -> "The clipboard is not a secret channel".
 
 The one-row header (the current form, 2026-10-27) is a single markdown row of three cells plus its
 separator, directly above the fence. The emoji is the label; there are no keywords:
@@ -83,6 +88,22 @@ def prompts_named(cell):
         return False
     return words[:2] != ["n", "a"]
 PROMPT_WORDS = re.compile(r"read\s+-s|\bsudo\b|\blogin\b|\bssh\s|--ask-")
+CLIP_READ = re.compile(r"\bpbpaste\b|\bwl-paste\b|\bxclip\b[^|;&\n]*\s-o(ut?)?\b|\bxsel\b[^|;&\n]*\s(-[a-z]*o[a-z]*|--output)\b"
+                       r"|\bosascript\b[^\n]*\bthe\s+clipboard\b|\bGet-Clipboard\b|\bgcb\b", re.I)
+# one copy-command list for CLIP_WRITE and the allowed form; a command word anywhere (`clip < f`, `… | scb`) counts
+COPY_CMD = r"(?<![\w.-])(?:pbcopy|wl-copy|xclip|xsel|clip(?:\.exe)?|Set-Clipboard|scb)(?![\w-])"
+CLIP_WRITE = re.compile(COPY_CMD, re.I)
+# R7 writes: exactly one form passes, matched whole on a logical line (`\`-newline DELETED, as the shell does):
+#   printf [%s] <literal> | <copy command> <option words> [# comment]
+# The literal has no `$`, backtick, `(` or redirect. Anything else may carry a secret, and a secret file's name is
+# an open set, so no word list can tell (cisa, PR 487 comment 219260; one form, coa comment 219380).
+CLIP_LITERAL = r"(?:'[^'$`\n]*'|\"[^\"$`\\\n]*\"|[^\s|;&<>$`'\"\\(){}]+)"
+# after the copy command only option words: xclip/Set-Clipboard read a FILE argument instead of stdin (cisa comment 219305)
+CLIP_ARGS = r"(?:\s+(?:-[\w-]+|clipboard|primary|secondary|c|p|s))*"
+LITERAL_COPY = re.compile(r"^\s*printf\s+(?:(?:%s|'%s'|\"%s\")\s+)?" + CLIP_LITERAL +
+                          r"\s*\|\s*" + COPY_CMD + CLIP_ARGS + r"\s*(?:#.*)?$", re.I)
+CONTINUATION = re.compile(r"\\\n")
+SHELL_QUOTES = re.compile(r"['\"\\]")
 TABLE_ROW1 = re.compile(r"^\|\s*🖥️\s*([^|]*?)\s*\|\s*👤\s*([^|]*?)\s*\|\s*📝\s*([^|]*?)\s*\|\s*$")
 TABLE_SEP = re.compile(r"^\|\s*:?-+:?\s*\|\s*:?-+:?\s*\|\s*:?-+:?\s*\|\s*$")
 TABLE_ROW2 = re.compile(r"^\|\s*🔑\s*([^|]*?)\s*\|\s*\|\s*\|\s*$")
@@ -166,6 +187,11 @@ def banner_violations(n, body):
     return []
 
 
+def clip_write_ok(line):
+    """A clipboard write is allowed only from a literal printf/echo (R7)."""
+    return bool(LITERAL_COPY.match(line))
+
+
 def violations(text):
     lines = text.splitlines()
     blocks, i = [], 0
@@ -188,6 +214,12 @@ def violations(text):
             out.append(f"R1 line {n}: shell block has no `► <user>@<host>` line, and no header table, just above it")
         if tbl and any(HOST_LINE.search(l) or DUP_HOST_LINE.match(l) for l in above):
             out.append(f"R6 line {n}: shell block has both a header table and a `► <user>@<host>` line; drop the ► line, the table already says it")
+        logical = CONTINUATION.sub("", body)
+        bare = SHELL_QUOTES.sub("", logical)
+        if CLIP_READ.search(bare):
+            out.append(f"R7 line {n}: shell block reads the clipboard; the human copied this block to run it, so it reads the command text. Take a new value from a silent prompt (`read -rs`)")
+        elif any(CLIP_WRITE.search(SHELL_QUOTES.sub("", l)) and not clip_write_ok(l) for l in logical.splitlines()):
+            out.append(f"R7 line {n}: shell block writes the clipboard from something other than a literal (`printf %s 'https://…' | pbcopy`); it may carry a secret, and the clipboard is not a secret channel (security.md)")
         if not any(("📝 LOGGED" in l) or ("🚫 NOT LOGGED" in l) for l in above) and not (tbl and tbl["logged"]):
             out.append(f"R4 line {n}: shell block has no `📝 LOGGED →` / `🚫 NOT LOGGED` marker, and no header table 📝 cell, just above it")
         table_prompts = tbl and prompts_named(tbl["prompts"])
